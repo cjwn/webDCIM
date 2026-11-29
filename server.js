@@ -20,7 +20,7 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 const os = require('os');
 const { spawn } = require('child_process');
-const { moveToTrash, ensureWinTrashBin } = require('./lib/trash');
+const { moveToTrash, restoreFromTrash, ensureWinTrashBin } = require('./lib/trash');
 const { createRawDev } = require('./lib/rawdev');
 const { createSharpnessService } = require('./lib/sharpness');
 
@@ -448,7 +448,7 @@ function normalizeRawEditEntry(raw) {
   const ev = Math.max(-4, Math.min(4, Math.round(Number(raw.ev) * 2) / 2 || 0));
   const sh = Math.max(0, Math.min(2, Math.round(Number(raw.sh) * 20) / 20 || 0));
   const hl = Math.max(0, Math.min(2, Math.round(Number(raw.hl) * 20) / 20 || 0));
-  const temp = Math.max(-100, Math.min(100, Math.round(Number(raw.temp) || 0)));
+  const temp = Math.max(-200, Math.min(200, Math.round(Number(raw.temp) || 0)));
   const tint = Math.max(-100, Math.min(100, Math.round(Number(raw.tint) || 0)));
   const skin = Math.max(0, Math.min(2, Math.round(Number(raw.skin) * 20) / 20 || 0));
   const whiten = Math.max(0, Math.min(2, Math.round(Number(raw.whiten) * 20) / 20 || 0));
@@ -876,6 +876,49 @@ function pickNativeFolder() {
   });
 }
 
+function rebuildFolderStats(folder) {
+  folder.files = 0;
+  folder.bytes = 0;
+  folder.exts = {};
+  folder.kinds = {};
+  folder.tMin = Infinity;
+  folder.tMax = 0;
+  const subMap = new Map();
+  const isRootLoose = folder.rel === '.';
+  for (const [r, size, mt] of folder.fileList) {
+    const ext = extOf(r);
+    const kind = kindOf(r);
+    folder.files++;
+    folder.bytes += size;
+    const ex = (folder.exts[ext] ||= { n: 0, b: 0 });
+    ex.n++; ex.b += size;
+    const kd = (folder.kinds[kind] ||= { n: 0, b: 0 });
+    kd.n++; kd.b += size;
+    if (mt < folder.tMin) folder.tMin = mt;
+    if (mt > folder.tMax) folder.tMax = mt;
+    if (!isRootLoose) {
+      const dirRel = r.includes('/') ? r.slice(0, r.lastIndexOf('/')) : '';
+      if (dirRel && dirRel !== folder.rel) {
+        const sub = dirRel.slice(folder.rel.length + 1);
+        const a = subMap.get(sub) || { rel: sub, name: path.posix.basename(sub) || sub, bytes: 0, files: 0, kinds: {} };
+        a.bytes += size; a.files++;
+        const kk = (a.kinds[kind] ||= { n: 0, b: 0 }); kk.n++; kk.b += size;
+        subMap.set(sub, a);
+      }
+    }
+  }
+  if (folder.tMin === Infinity) folder.tMin = 0;
+  folder.subdirs = [...subMap.values()].sort((a, b) => a.rel.localeCompare(b.rel));
+  const firstOf = (pred) => folder.fileList.find(([r]) => pred(r));
+  const coverEntry =
+    firstOf((r) => kindOf(r) === 'jpg' && !r.includes('/')) ||
+    firstOf((r) => kindOf(r) === 'jpg') ||
+    firstOf((r) => isImageKind(kindOf(r))) ||
+    firstOf((r) => kindOf(r) === 'video');
+  folder.cover = coverEntry ? coverEntry[0] : null;
+  folder.coverKind = coverEntry ? kindOf(coverEntry[0]) : null;
+}
+
 function removeFilesFromState(relSet) {
   let changed = false;
   const keptFolders = [];
@@ -889,46 +932,7 @@ function removeFilesFromState(relSet) {
     changed = true;
     if (!nextList.length) continue;
     folder.fileList = nextList;
-    folder.files = 0;
-    folder.bytes = 0;
-    folder.exts = {};
-    folder.kinds = {};
-    folder.tMin = Infinity;
-    folder.tMax = 0;
-    const subMap = new Map();
-    const isRootLoose = folder.rel === '.';
-    for (const [r, size, mt] of nextList) {
-      const ext = extOf(r);
-      const kind = kindOf(r);
-      folder.files++;
-      folder.bytes += size;
-      const ex = (folder.exts[ext] ||= { n: 0, b: 0 });
-      ex.n++; ex.b += size;
-      const kd = (folder.kinds[kind] ||= { n: 0, b: 0 });
-      kd.n++; kd.b += size;
-      if (mt < folder.tMin) folder.tMin = mt;
-      if (mt > folder.tMax) folder.tMax = mt;
-      if (!isRootLoose) {
-        const dirRel = r.includes('/') ? r.slice(0, r.lastIndexOf('/')) : '';
-        if (dirRel && dirRel !== folder.rel) {
-          const sub = dirRel.slice(folder.rel.length + 1);
-          const a = subMap.get(sub) || { rel: sub, name: path.posix.basename(sub) || sub, bytes: 0, files: 0, kinds: {} };
-          a.bytes += size; a.files++;
-          const kk = (a.kinds[kind] ||= { n: 0, b: 0 }); kk.n++; kk.b += size;
-          subMap.set(sub, a);
-        }
-      }
-    }
-    if (folder.tMin === Infinity) folder.tMin = 0;
-    folder.subdirs = [...subMap.values()].sort((a, b) => a.rel.localeCompare(b.rel));
-    const firstOf = (pred) => folder.fileList.find(([r]) => pred(r));
-    const coverEntry =
-      firstOf((r) => kindOf(r) === 'jpg' && !r.includes('/')) ||
-      firstOf((r) => kindOf(r) === 'jpg') ||
-      firstOf((r) => isImageKind(kindOf(r))) ||
-      firstOf((r) => kindOf(r) === 'video');
-    folder.cover = coverEntry ? coverEntry[0] : null;
-    folder.coverKind = coverEntry ? kindOf(coverEntry[0]) : null;
+    rebuildFolderStats(folder);
     keptFolders.push(folder);
   }
   if (changed) {
@@ -937,6 +941,66 @@ function removeFilesFromState(relSet) {
     saveCache(ROOT, state.folders, state.elapsedMs);
   }
   return Promise.all([pruneDeletedFavorites(relSet), pruneDeletedRequests(relSet), pruneDeletedCovers(relSet)]);
+}
+
+async function restoreFilesToState(restoredItems, restoredFavs = []) {
+  if (!Array.isArray(restoredItems) || !restoredItems.length) return;
+  const byFolder = new Map();
+  for (const it of restoredItems) {
+    const folderRel = it.rel.includes('/') ? it.rel.slice(0, it.rel.indexOf('/')) : '.';
+    if (!byFolder.has(folderRel)) byFolder.set(folderRel, []);
+    byFolder.get(folderRel).push([it.rel, it.size || 0, Math.round(it.mt || Date.now())]);
+  }
+  let changed = false;
+  for (const [folderRel, rows] of byFolder.entries()) {
+    let folder = state.folders.find((f) => f.rel === folderRel);
+    if (!folder) {
+      folder = {
+        rel: folderRel,
+        name: folderRel === '.' ? path.basename(ROOT) : folderRel,
+        fileList: [],
+        files: 0,
+        bytes: 0,
+        exts: {},
+        kinds: {},
+        tMin: 0,
+        tMax: 0,
+        subdirs: [],
+        cover: null,
+        coverKind: null,
+      };
+      state.folders.push(folder);
+    }
+    const existing = new Set(folder.fileList.map(([r]) => r));
+    let added = false;
+    for (const row of rows) {
+      if (!existing.has(row[0])) {
+        folder.fileList.push(row);
+        existing.add(row[0]);
+        added = true;
+      }
+    }
+    if (added) {
+      folder.fileList.sort((a, b) => a[0].localeCompare(b[0]));
+      rebuildFolderStats(folder);
+      changed = true;
+    }
+  }
+  if (changed) {
+    state.folders.sort((a, b) => (b.tMax - a.tMax) || a.name.localeCompare(b.name));
+    foldersVersion++;
+    saveCache(ROOT, state.folders, state.elapsedMs);
+  }
+  if (restoredFavs && restoredFavs.length) {
+    let favChanged = false;
+    for (const f of restoredFavs) {
+      if (f && f.base && !favoritesMap.has(f.base)) {
+        favoritesMap.set(f.base, f.addedAt || Date.now());
+        favChanged = true;
+      }
+    }
+    if (favChanged) await saveFavorites(ROOT);
+  }
 }
 
 // ---------------------------------------------------------------- 状态
@@ -1121,19 +1185,78 @@ function prettyExif(e) {
 const JPEG_SOI = Buffer.from([0xFF, 0xD8, 0xFF]);
 const JPEG_EOI = Buffer.from([0xFF, 0xD9]);
 
+function isValidJpegStartMarker(m) {
+  return (m >= 0xE0 && m <= 0xEF) || (m >= 0xC0 && m <= 0xC4) || m === 0xDB || m === 0xDD || m === 0xFE;
+}
+
+/** 校验 buf[start..] 是否为合法 JPEG（逐段检查头标记与 SOF 宽高，跳过 APP1 内嵌小图，再找 SOS 之后的 EOI） */
+function findValidJpegEnd(buf, start) {
+  if (start + 16 >= buf.length) return -1;
+  if (!isValidJpegStartMarker(buf[start + 3])) return -1;
+  let pos = start + 2;
+  let hasSof = false;
+  let segCount = 0;
+  while (pos + 4 <= buf.length && segCount < 128) {
+    if (buf[pos] !== 0xFF) return -1;
+    while (pos < buf.length && buf[pos] === 0xFF) pos++;
+    if (pos >= buf.length) return -1;
+    const m = buf[pos++];
+    if (m === 0xDA) { // SOS：进入扫描数据，之后才找真正的 EOI
+      if (!hasSof) return -1;
+      if (pos + 2 > buf.length) return -1;
+      const sosLen = buf.readUInt16BE(pos);
+      if (sosLen < 6 || pos + sosLen >= buf.length) return -1;
+      const end = buf.indexOf(JPEG_EOI, pos + sosLen);
+      return end >= 0 ? end + 2 : -1;
+    }
+    if (m === 0xD9 || m === 0x00) return -1;
+    if (m === 0x01 || (m >= 0xD0 && m <= 0xD7)) continue; // 无长度段（RSTn / TEM）
+    const validSeg = (m >= 0xC0 && m <= 0xCF) || (m >= 0xDB && m <= 0xDF) || (m >= 0xE0 && m <= 0xEF) || m === 0xFE;
+    if (!validSeg || pos + 2 > buf.length) return -1;
+    const segLen = buf.readUInt16BE(pos);
+    if (segLen < 2 || pos + segLen > buf.length) return -1;
+    if ((m === 0xC0 || m === 0xC1 || m === 0xC2) && segLen >= 8) {
+      const h = buf.readUInt16BE(pos + 3);
+      const w = buf.readUInt16BE(pos + 5);
+      if (w >= 64 && h >= 64 && w <= 24000 && h <= 24000) hasSof = true;
+    }
+    pos += segLen;
+    segCount++;
+  }
+  return -1;
+}
+
+async function isValidCachedJpegHead(file) {
+  let fh;
+  try {
+    fh = await fsp.open(file, 'r');
+    const h = Buffer.allocUnsafe(4);
+    const { bytesRead } = await fh.read(h, 0, 4, 0);
+    return bytesRead === 4 && h[0] === 0xFF && h[1] === 0xD8 && h[2] === 0xFF && isValidJpegStartMarker(h[3]);
+  } catch {
+    return false;
+  } finally {
+    if (fh) try { await fh.close(); } catch {}
+  }
+}
+
 async function extractEmbeddedJpeg(file, headBytes = 3 * 1024 * 1024) {
   const buf = await readHead(file, headBytes);
   if (!buf) return null;
-  // 用 Buffer.indexOf（V8 的 SIMD memchr）替逐字节扫描，快 5~10 倍
+  // 用 Buffer.indexOf（V8 的 SIMD memchr）定位候选 SOI，再做严格 JPEG 段头校验，
+  // 避免把佳能 HDR PQ CR3 等无 JPEG 预览文件里偶发的 FF D8 FF 字节流误当成坏图返回
   let best = null, from = 0;
   for (;;) {
     const start = buf.indexOf(JPEG_SOI, from);
     if (start < 0) break;
-    const end = buf.indexOf(JPEG_EOI, start + 3);
-    if (end < 0) break;                      // 预览被截断（文件头不够长）
-    const size = end + 2 - start;
-    if (size > 3000 && (!best || size > best.size)) best = { start, size };
-    from = start + 3;
+    const end = findValidJpegEnd(buf, start);
+    if (end > start) {
+      const size = end - start;
+      if (size > 3000 && (!best || size > best.size)) best = { start, size };
+      from = end;
+    } else {
+      from = start + 3;
+    }
   }
   return best ? Buffer.from(buf.subarray(best.start, best.start + best.size)) : null;
 }
@@ -1354,6 +1477,43 @@ function ffmpegScaleBuffer(input, maxPx, signal = null) {
 // ---------------------------------------------------------------- 缩略图 / 封面
 const prevJobs = new Map();
 
+/**
+ * 解码 HEIF/HIF（含索尼/佳能 10-bit 分块 Tile Grid）并缩放到 maxPx 以内：
+ * FFmpeg 7/8 默认会自动拼合 Tile Grid 为完整画面（但不能叠加 -map 0:v:0 与 -vf），
+ * 先不带 -map/-vf 输出完整拼合 JPEG，再交由 sharp（或二次 ffmpeg）缩放到目标尺寸。
+ */
+async function ffmpegDecodeHeif(absFile, maxPx, signal = null) {
+  const fullBuf = await new Promise((resolve, reject) => {
+    const args = ['-hide_banner', '-loglevel', 'error', '-i', absFile, '-frames:v', '1', '-q:v', '3', '-f', 'image2', 'pipe:1'];
+    const p = spawn(FFMPEG, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    activeChildren.add(p);
+    const chunks = []; let err = '';
+    const onAbort = () => { try { p.kill('SIGKILL'); } catch {} reject(new Error('aborted')); };
+    if (signal) {
+      if (signal.aborted) { try { p.kill('SIGKILL'); } catch {} return reject(new Error('aborted')); }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const t = setTimeout(() => { try { p.kill(); } catch {} reject(new Error('ffmpeg heif timeout')); }, 30000);
+    p.stdout.on('data', (d) => chunks.push(d));
+    p.stderr.on('data', (d) => { err += d.toString(); });
+    p.on('error', (e) => { clearTimeout(t); activeChildren.delete(p); if (signal) signal.removeEventListener('abort', onAbort); reject(e); });
+    p.on('close', (code) => {
+      clearTimeout(t);
+      activeChildren.delete(p);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      const out = Buffer.concat(chunks);
+      if (code === 0 && out.length > 500) resolve(out);
+      else reject(new Error(err.trim() || `ffmpeg heif exit ${code}`));
+    });
+  });
+  if (signal && signal.aborted) throw new Error('aborted');
+  if (!maxPx || jpegWidth(fullBuf) <= maxPx) return fullBuf;
+  if (sharpLib) {
+    try { return await sharpThumb(fullBuf, maxPx); } catch {}
+  }
+  return ffmpegScaleBuffer(fullBuf, maxPx, signal);
+}
+
 /** 读 JPEG 尺寸（宽度） */
 function jpegWidth(buf) {
   try {
@@ -1379,11 +1539,18 @@ async function makePreview(absFile, rel, signal = null, force = false) {
   const kind = kindOf(absFile);
   let st;
   try { st = await fsp.stat(absFile); } catch { return null; }
-  const key = sha1(`${rel}|${st.size}|${Math.round(st.mtimeMs)}|${PREV_VERSION}`);
+  const verTag = kind === 'heif' ? `${PREV_VERSION}_hif2` : PREV_VERSION;
+  const key = sha1(`${rel}|${st.size}|${Math.round(st.mtimeMs)}|${verTag}`);
   const out = path.join(PREV_DIR, key + '.jpg');
 
-  // 已有缓存
-  try { await fsp.access(out); return { file: out, mime: 'image/jpeg' }; } catch {}
+  // 已有缓存（RAW 缓存顺手验前 4 字节，自动淘汰旧版误存的坏 JPEG 头）
+  try {
+    await fsp.access(out);
+    if (kind !== 'raw' || await isValidCachedJpegHead(out)) {
+      return { file: out, mime: 'image/jpeg' };
+    }
+    try { await fsp.unlink(out); } catch {}
+  } catch {}
   // 缓存命中在上面已经返回了；走到这里说明需要现场生成
   if (previewPaused && !force) return null;   // 正在播放视频：不生成新的，避免抢 CPU/GPU
   if (prevJobs.has(key)) return prevJobs.get(key);
@@ -1396,7 +1563,7 @@ async function makePreview(absFile, rel, signal = null, force = false) {
     if (kind === 'raw') {
       const buf = await extractEmbeddedJpeg(absFile);
       if (!buf) {
-        // 佳能 HDR PQ 模式下拍摄的 CR3 内嵌的是 HEVC 预览而非 JPEG：macOS 用原生 sips 兜底
+        // 佳能 HDR PQ 模式下拍摄的 CR3 内嵌的是 HEVC 预览而非 JPEG：macOS 优先用 sips，Windows/兜底用内置 dcraw_emu 显影
         if (IS_MAC) {
           try {
             await gateFor(st.size)(() => runSipsToJpeg(absFile, tmp, THUMB_MAX, 30000, signal), signal);
@@ -1407,6 +1574,18 @@ async function makePreview(absFile, rel, signal = null, force = false) {
             try { await fsp.unlink(tmp); } catch {}
             if (signal && signal.aborted) throw e;
           }
+        }
+        try {
+          const r = await makeRawEditThumb(absFile, rel, 0, 0, 0, 0, 0, THUMB_MAX, signal, 0, 0, 0);
+          if (r && r.file) {
+            await fsp.copyFile(r.file, tmp);
+            try { await fsp.unlink(out); } catch {}
+            await fsp.rename(tmp, out);
+            return { file: out, mime: 'image/jpeg' };
+          }
+        } catch (e) {
+          try { await fsp.unlink(tmp); } catch {}
+          if (signal && signal.aborted) throw e;
         }
         return null;
       }
@@ -1462,6 +1641,20 @@ async function makePreview(absFile, rel, signal = null, force = false) {
     if (IS_MAC && kind === 'heif') {
       try {
         await gateFor(st.size)(() => runSipsToJpeg(absFile, tmp, THUMB_MAX, 30000, signal), signal);
+        try { await fsp.unlink(out); } catch {}
+        await fsp.rename(tmp, out);
+        return { file: out, mime: 'image/jpeg' };
+      } catch (e) {
+        try { await fsp.unlink(tmp); } catch {}
+        if (signal && signal.aborted) throw e;
+      }
+    }
+
+    // Windows / Linux（及 macOS sips 失败兜底）HEIF/HIF：走 Tile Grid 完整拼合解码
+    if (kind === 'heif') {
+      try {
+        const data = await gateFor(st.size)(() => ffmpegDecodeHeif(absFile, THUMB_MAX, signal), signal);
+        await fsp.writeFile(tmp, data);
         try { await fsp.unlink(out); } catch {}
         await fsp.rename(tmp, out);
         return { file: out, mime: 'image/jpeg' };
@@ -1552,7 +1745,7 @@ async function makeBigPreview(absFile, rel, signal = null) {
       setRawBigCache(key, buf);
       return { buffer: buf, mime: 'image/jpeg' };
     }
-    // 抽不到内嵌 JPEG（如佳能 HDR PQ CR3）：macOS 用原生 sips 渲染并缓存到 prev
+    // 抽不到内嵌 JPEG（如佳能 HDR PQ CR3）：macOS 优先用 sips，Windows/兜底走 dcraw_emu 2048px 显影
     if (IS_MAC) {
       const BIG_MAX = 2048;
       const fkey = sha1(`${rel}|${st.size}|${Math.round(st.mtimeMs)}|big${BIG_MAX}`);
@@ -1572,13 +1765,20 @@ async function makeBigPreview(absFile, rel, signal = null) {
         }
       }
     }
+    try {
+      const r = await makeRawDevPreview(absFile, rel, 0, 0, 0, false, 2048, signal);
+      if (r && r.file) return { file: r.file, mime: 'image/jpeg' };
+    } catch (e) {
+      if (signal && signal.aborted) throw e;
+    }
     return null;
   }
 
   const BIG_MAX = 2048;
   // HEIF 必须转（浏览器根本不能解 HEIC）；JPG 只有超大时才缩
   if (kind === 'heif' || (kind === 'jpg' && st.size > 3 * 1024 * 1024)) {
-    const key = sha1(`${rel}|${st.size}|${Math.round(st.mtimeMs)}|big${BIG_MAX}`);
+    const bigTag = kind === 'heif' ? `big${BIG_MAX}_hif2` : `big${BIG_MAX}`;
+    const key = sha1(`${rel}|${st.size}|${Math.round(st.mtimeMs)}|${bigTag}`);
     const out = path.join(PREV_DIR, key + '-big.jpg');
     try {
       await fsp.access(out);
@@ -1591,9 +1791,11 @@ async function makeBigPreview(absFile, rel, signal = null) {
           await fsp.rename(tmp, out);
           return { file: out, mime: 'image/jpeg' };
         }
-        const buf = sharpLib && kind === 'jpg'
-          ? await gateFor(st.size)(() => sharpThumb(absFile, BIG_MAX), signal).catch(() => null)
-          : null;
+        const buf = kind === 'heif'
+          ? await gateFor(st.size)(() => ffmpegDecodeHeif(absFile, BIG_MAX, signal), signal).catch(() => null)
+          : (sharpLib && kind === 'jpg'
+            ? await gateFor(st.size)(() => sharpThumb(absFile, BIG_MAX), signal).catch(() => null)
+            : null);
         const data = buf || await gateFor(st.size)(() => ffmpegScaleBuffer(absFile, BIG_MAX, signal), signal);
         await fsp.writeFile(tmp, data);
         await fsp.rename(tmp, out);
@@ -2090,6 +2292,24 @@ const PLACEHOLDER = (label) => Buffer.from(
   `<text x="160" y="168" font-size="20" fill="#5b6473" text-anchor="middle" font-family="sans-serif">${label}</text></svg>`
 );
 
+// 最近 5 分钟内的删除撤销栈（按本机实际移入回收站/废纸篓记录，支持 Ctrl+Z / Cmd+Z 连续恢复）
+const TRASH_UNDO_TTL_MS = 5 * 60 * 1000;
+const TRASH_UNDO_MAX = 50;
+const trashUndoStack = [];
+let trashUndoExpiredFlag = false;
+
+function pruneTrashUndoStack(now = Date.now()) {
+  let prunedCurRoot = false;
+  for (let i = trashUndoStack.length - 1; i >= 0; i--) {
+    if (now - trashUndoStack[i].deletedAt > TRASH_UNDO_TTL_MS) {
+      if (ROOT && sameRoot(trashUndoStack[i].root, ROOT)) prunedCurRoot = true;
+      trashUndoStack.splice(i, 1);
+    }
+  }
+  if (prunedCurRoot) trashUndoExpiredFlag = true;
+  return prunedCurRoot;
+}
+
 async function deleteRelFiles(rawRels) {
   const rels = [...new Set((rawRels || []).filter((x) => typeof x === 'string' && x.trim()))];
   if (!rels.length) return { ok: false, error: '未指定要删除的文件', deleted: [], missing: [] };
@@ -2101,13 +2321,22 @@ async function deleteRelFiles(rawRels) {
     let st;
     try { st = await fsp.stat(abs); } catch { missing.push(r); continue; }
     if (!st.isFile()) return { ok: false, error: `只能删除文件：${r}`, deleted: [], missing: [] };
-    targets.push({ rel: r, abs, size: st.size });
+    targets.push({ rel: r, abs, size: st.size, mt: Math.round(st.mtimeMs) });
   }
   if (!targets.length) return { ok: false, error: '文件已不存在', deleted: [], missing };
+
+  // 记录删除前收藏状态，撤销删除时一并还原
+  const preFavs = new Map();
+  for (const t of targets) {
+    const b = baseOfRel(t.rel);
+    if (favoritesMap.has(b) && !preFavs.has(b)) preFavs.set(b, favoritesMap.get(b));
+  }
+
   releaseFileHandles(targets.map((t) => t.abs));
   let trashErr = null;
+  let trashMap = null;
   try {
-    await moveToTrash(targets.map((t) => t.abs));
+    trashMap = await moveToTrash(targets.map((t) => t.abs));
   } catch (e) {
     trashErr = e;
   }
@@ -2124,6 +2353,27 @@ async function deleteRelFiles(rawRels) {
     const deletedBytes = gone.reduce((a, t) => a + (t.size || 0), 0);
     logOp('删除', `已移入回收站 (${gone.length} 个, ${fmtLogBytes(deletedBytes)}): ${gone.map((t) => t.rel).join(', ')}`);
     await removeFilesFromState(new Set(gone.map((t) => t.rel)));
+    const prunedFavs = [];
+    for (const [b, addedAt] of preFavs.entries()) {
+      if (!favoritesMap.has(b)) prunedFavs.push({ base: b, addedAt });
+    }
+    const now = Date.now();
+    pruneTrashUndoStack(now);
+    trashUndoExpiredFlag = false;
+    trashUndoStack.push({
+      root: ROOT,
+      deletedAt: now,
+      items: gone.map((t) => ({
+        rel: t.rel,
+        abs: t.abs,
+        size: t.size || 0,
+        mt: t.mt || now,
+        trashPath: (trashMap && trashMap.get(t.abs)) || '',
+      })),
+      favs: prunedFavs,
+    });
+    if (trashUndoStack.length > TRASH_UNDO_MAX) trashUndoStack.shift();
+
     for (const t of gone) {
       for (const k of exifCache.keys()) if (k.startsWith(t.abs + '|')) exifCache.delete(k);
       for (const k of rawBigCache.keys()) if (k.startsWith(t.abs + '|')) {
@@ -2140,6 +2390,67 @@ async function deleteRelFiles(rawRels) {
     return { ok: false, error: errMsg, deleted: gone.map((t) => t.rel), failed: stillThere.map((t) => t.rel), missing };
   }
   return { ok: true, deleted: gone.map((t) => t.rel), failed: [], missing };
+}
+
+async function undoLastDelete() {
+  const now = Date.now();
+  pruneTrashUndoStack(now);
+  let idx = -1;
+  for (let i = trashUndoStack.length - 1; i >= 0; i--) {
+    if (ROOT && sameRoot(trashUndoStack[i].root, ROOT)) { idx = i; break; }
+  }
+  if (idx < 0) {
+    const expired = trashUndoExpiredFlag;
+    trashUndoExpiredFlag = false;
+    return {
+      ok: false,
+      expired,
+      empty: !expired,
+      error: expired
+        ? `已超过 5 分钟撤销时限，请到系统${IS_WIN ? '回收站' : '废纸篓'}中手动恢复`
+        : '暂无可恢复的删除记录',
+    };
+  }
+  const entry = trashUndoStack.splice(idx, 1)[0];
+  const { restored, failed } = await restoreFromTrash(
+    entry.items.map((it) => ({ ...it, deletedAt: entry.deletedAt }))
+  );
+  const restoredMeta = [];
+  for (const it of restored) {
+    let size = it.size || 0;
+    let mt = it.mt || Date.now();
+    try {
+      const st = await fsp.stat(it.abs);
+      size = st.size;
+      mt = Math.round(st.mtimeMs);
+    } catch {}
+    restoredMeta.push({ rel: it.rel, size, mt });
+  }
+  const restoredBases = new Set(restoredMeta.map((x) => baseOfRel(x.rel)));
+  const restoredFavs = (entry.favs || []).filter((f) => restoredBases.has(f.base));
+  if (restoredMeta.length) {
+    await restoreFilesToState(restoredMeta, restoredFavs);
+    const bytes = restoredMeta.reduce((a, x) => a + (x.size || 0), 0);
+    logOp('恢复', `已从${IS_WIN ? '回收站' : '废纸篓'}恢复 (${restoredMeta.length} 个, ${fmtLogBytes(bytes)}): ${restoredMeta.map((x) => x.rel).join(', ')}`);
+  }
+  const firstRel = restoredMeta[0] ? restoredMeta[0].rel : '';
+  const folderRel = firstRel ? (firstRel.includes('/') ? firstRel.slice(0, firstRel.indexOf('/')) : '.') : '';
+  const base = firstRel ? baseOfRel(firstRel) : '';
+  const remaining = trashUndoStack.filter((e) => ROOT && sameRoot(e.root, ROOT) && now - e.deletedAt <= TRASH_UNDO_TTL_MS).length;
+  if (!restoredMeta.length) {
+    const errMsg = (failed[0] && failed[0].error) || '恢复失败';
+    logOp('恢复失败', `${entry.items.map((x) => x.rel).join(', ')} -> ${errMsg}`, true);
+    return { ok: false, error: errMsg, restored: [], failed: failed.map((f) => ({ rel: f.item.rel, error: f.error })), remaining };
+  }
+  return {
+    ok: true,
+    restored: restoredMeta,
+    failed: failed.map((f) => ({ rel: f.item.rel, error: f.error })),
+    folderRel,
+    base,
+    favBases: restoredFavs.map((f) => f.base),
+    remaining,
+  };
 }
 
 // ---------------------------------------------------------------- 路由
@@ -2619,6 +2930,19 @@ async function handle(req, res) {
       return sendJson(res, { ...result, deleteRequests: getDeleteRequestsSummary() }, req);
     } catch (e) {
       logOp('删除失败', String((e && e.message) || e), true);
+      return sendJson(res, { ok: false, error: String((e && e.message) || e) }, req);
+    }
+  }
+
+  if (p === '/api/delete/undo' && req.method === 'POST') {
+    if (!isLocalRequest(req)) {
+      return sendJson(res, { ok: false, error: '仅允许本机撤销删除' }, req);
+    }
+    try {
+      const result = await undoLastDelete();
+      return sendJson(res, result, req);
+    } catch (e) {
+      logOp('恢复失败', String((e && e.message) || e), true);
       return sendJson(res, { ok: false, error: String((e && e.message) || e) }, req);
     }
   }

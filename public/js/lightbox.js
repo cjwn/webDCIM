@@ -25,6 +25,46 @@ $('#grid').addEventListener('click', (e) => {
 });
 
 let lbVideoTimer = null;
+let lbVideoMuted = (() => {
+  try {
+    const v = localStorage.getItem('lbVideoMuted');
+    return v === null ? true : v === '1';
+  } catch {
+    return true;
+  }
+})();
+
+function syncVideoMuteUI() {
+  const seg = $('#videoMuteSeg');
+  if (!seg) return;
+  [...seg.children].forEach((b) => b.classList.toggle('active', (b.dataset.mute === '1') === lbVideoMuted));
+}
+
+function setVideoMuted(muted, { silent = false } = {}) {
+  lbVideoMuted = !!muted;
+  try { localStorage.setItem('lbVideoMuted', lbVideoMuted ? '1' : '0'); } catch {}
+  syncVideoMuteUI();
+  const canvasEl = lbCanvas();
+  const v = canvasEl && canvasEl.querySelector('video');
+  if (v) {
+    v.muted = lbVideoMuted;
+    if (!lbVideoMuted && v.volume === 0) v.volume = 1;
+  }
+  if (!silent) toast(lbVideoMuted ? '视频已静音' : '视频已开启声音');
+}
+
+function toggleVideoMuted() {
+  setVideoMuted(!lbVideoMuted);
+}
+
+const videoMuteSegEl = $('#videoMuteSeg');
+if (videoMuteSegEl) {
+  videoMuteSegEl.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    setVideoMuted(b.dataset.mute === '1', { silent: true });
+  });
+}
 /** 彻底停掉并移除画布里的视频、超时定时器和视频报错浮层 */
 function lbClearVideo() {
   if (lbVideoTimer) { clearTimeout(lbVideoTimer); lbVideoTimer = null; }
@@ -75,10 +115,12 @@ function isVideoGroup(g) {
 function bigSrcFor(g) {
   const jpg = g.items.find((x) => x.kind === 'jpg');
   if (jpg) return bigQuality === 'full' ? '/api/media?rel=' + enc(jpg.rel) : '/api/bigprev?rel=' + enc(jpg.rel);
+  const raw = g.items.find((x) => x.kind === 'raw');
+  if (raw) return '/api/bigprev?rel=' + enc(raw.rel) + '&pv=2';
   const heif = g.items.find((x) => x.kind === 'heif');
-  if (heif) return '/api/bigprev?rel=' + enc(heif.rel);
+  if (heif) return '/api/bigprev?rel=' + enc(heif.rel) + '&pv=2';
   const p = g.preview;
-  if (p.kind === 'raw' || p.kind === 'heif') return '/api/bigprev?rel=' + enc(p.rel);
+  if (p.kind === 'raw' || p.kind === 'heif') return '/api/bigprev?rel=' + enc(p.rel) + '&pv=2';
   return '/api/media?rel=' + enc(p.rel);
 }
 function initialBigSrcFor(g) {
@@ -259,10 +301,22 @@ async function openLightbox(i, opts = {}) {
     const v = document.createElement('video');
     v.src = '/api/play?rel=' + enc(g.videos[0]);   // 非 faststart 的会在服务端无损 remux 一次
     v.controls = true; v.autoplay = true; v.playsInline = true;
+    v.defaultMuted = lbVideoMuted;
+    v.muted = lbVideoMuted;
     v.setAttribute('tabindex', '-1');   // 别抢焦点，否则左右方向键会被视频拿去快进
     canvasEl.appendChild(v);
     v.blur();
     const isAlive = () => v.dataset.dead !== '1' && canvasEl.contains(v);
+    // 同步原生播放器上的静音按钮状态，切下一条视频时保持记住
+    v.addEventListener('volumechange', () => {
+      if (!isAlive()) return;
+      const nowMuted = !!(v.muted || v.volume === 0);
+      if (nowMuted !== lbVideoMuted) {
+        lbVideoMuted = nowMuted;
+        try { localStorage.setItem('lbVideoMuted', lbVideoMuted ? '1' : '0'); } catch {}
+        syncVideoMuteUI();
+      }
+    });
     const vDone = () => {
       if (!isAlive()) return;
       if (lbVideoTimer) { clearTimeout(lbVideoTimer); lbVideoTimer = null; }
@@ -365,6 +419,12 @@ async function openLightbox(i, opts = {}) {
         note.textContent = '生成 2048px 预览中…';
       }
     }
+  }
+  // 视频静音播放开关：仅视频显示
+  const videoMuteWrap = $('#videoMuteWrap');
+  if (videoMuteWrap) {
+    videoMuteWrap.style.display = isVideo ? '' : 'none';
+    if (isVideo) syncVideoMuteUI();
   }
   // 峰值对焦开关：所有非视频照片均可用
   const peakWrap = $('#peakWrap');

@@ -4,7 +4,7 @@
 'use strict';
 
 // RAW 曝光（-4 ~ +4 EV，步进 0.5）、暗部提亮（0~200%）、高光压暗（0~200%）、
-// 色温（-100~+100，冷蓝↔暖黄）、色调（-100~+100，绿↔品红）、
+// 色温（-200~+200，冷蓝↔暖黄）、色调（-100~+100，绿↔品红）、
 // 肤色提亮（0~200%）、肤色美白去黄（0~200%）、肤色粉嫩（0~200%）、两级线性溢出检查（G）
 let rawEv = 0, rawSh = 0, rawHl = 0, rawTemp = 0, rawTint = 0, rawSkin = 0, rawWhite = 0, rawRosy = 0, rawClip = 0, rawDevTimer = null;
 let rawCompareOrig = false;
@@ -97,7 +97,7 @@ function rawDevUrlFor(rawRel, params, clip = 0) {
   const whiten = Number(params && params.whiten) || 0;
   const rosy = Number(params && params.rosy) || 0;
   const maxPx = bigQuality === 'full' ? 0 : 2048;
-  return `/api/rawdev?rel=${enc(rawRel)}&ev=${enc(ev)}&sh=${enc(sh)}&hl=${enc(hl)}&wt=${enc(temp)}&wn=${enc(tint)}&sk=${enc(skin)}&sw=${enc(whiten)}&sr=${enc(rosy)}&clip=${clip ? 1 : 0}&np=${enc(rawNoisePct)}&max=${maxPx}&v=28`;
+  return `/api/rawdev?rel=${enc(rawRel)}&ev=${enc(ev)}&sh=${enc(sh)}&hl=${enc(hl)}&wt=${enc(temp)}&wn=${enc(tint)}&sk=${enc(skin)}&sw=${enc(whiten)}&sr=${enc(rosy)}&clip=${clip ? 1 : 0}&np=${enc(rawNoisePct)}&max=${maxPx}&v=29`;
 }
 
 function sameRawParams(a, b) {
@@ -441,7 +441,7 @@ async function runAutoWb() {
     const d = await r.json();
     if (myTok !== rawWbToken || lbIndex !== myIdx) return;
     if (!d || !d.ok) throw new Error((d && d.error) || '自动白平衡估算失败');
-    rawTemp = Math.max(-100, Math.min(100, Math.round(Number(d.temp) || 0)));
+    rawTemp = Math.max(-200, Math.min(200, Math.round(Number(d.temp) || 0)));
     rawTint = Math.max(-100, Math.min(100, Math.round(Number(d.tint) || 0)));
     rawWbBusy = false;
     syncRawDevUI();
@@ -485,7 +485,7 @@ async function pickWbAtClientPoint(clientX, clientY) {
       toast('采样点已高光过曝，请点未死白的灰/白区域');
       return;
     }
-    rawTemp = Math.max(-100, Math.min(100, Math.round(Number(d.temp) || 0)));
+    rawTemp = Math.max(-200, Math.min(200, Math.round(Number(d.temp) || 0)));
     rawTint = Math.max(-100, Math.min(100, Math.round(Number(d.tint) || 0)));
     syncRawDevUI();
     applyRawDevPreview();
@@ -587,11 +587,11 @@ $('#btnHlPlus').addEventListener('click', () => {
   scheduleRawDev();
 });
 $('#btnTempMinus').addEventListener('click', () => {
-  rawTemp = Math.max(-100, Math.round(rawTemp - 5));
+  rawTemp = Math.max(-200, Math.round(rawTemp - 10));
   scheduleRawDev();
 });
 $('#btnTempPlus').addEventListener('click', () => {
-  rawTemp = Math.min(100, Math.round(rawTemp + 5));
+  rawTemp = Math.min(200, Math.round(rawTemp + 10));
   scheduleRawDev();
 });
 $('#btnTintMinus').addEventListener('click', () => {

@@ -16,7 +16,7 @@ let shadow = max(0.0, min(2.0, Double(args.count >= 6 ? (Double(args[5]) ?? 0.0)
 let highlight = max(0.0, min(2.0, Double(args.count >= 7 ? (Double(args[6]) ?? 0.0) : 0.0)))
 let clipPpmPath = (args.count >= 8 && !args[7].isEmpty && args[7] != "0") ? args[7] : nil
 let noisePct = max(0.0, min(5.0, Double(args.count >= 9 ? (Double(args[8]) ?? 0.3) : 0.3)))
-let wbTemp = max(-100.0, min(100.0, Double(args.count >= 10 ? (Double(args[9]) ?? 0.0) : 0.0)))
+let wbTemp = max(-200.0, min(200.0, Double(args.count >= 10 ? (Double(args[9]) ?? 0.0) : 0.0)))
 let wbTint = max(-100.0, min(100.0, Double(args.count >= 11 ? (Double(args[10]) ?? 0.0) : 0.0)))
 
 guard let filter = CIRAWFilter(imageURL: inURL) else {

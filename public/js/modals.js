@@ -283,13 +283,78 @@ function execDeleteRels(rels, groupKeyBefore) {
       : (lbLastDir < 0 ? Math.max(0, prevIdx - 1) : Math.min(prevIdx, groups.length - 1));
     openLightbox(nextIdx, { mode: 'replace' });
   }
+  if (!isRequest) lastLocalDeleteAt = Date.now();
+  const undoKey = STATE.platform === 'darwin' ? '⌘Z' : 'Ctrl+Z';
   toast(isRequest
     ? `已提交删除申请（${delSet.size} 个文件）`
-    : `已移入${trashName()}（${delSet.size} 个文件）`);
+    : `已移入${trashName()}（${delSet.size} 个文件）· 5 分钟内 ${undoKey} 可恢复`);
 
   // 交给后台串行队列执行真正移入回收站或提交远程删除申请
   deleteQueue.push({ rels: uniq, removedRows, folderRel, removedFavBases, isRequest });
   drainDeleteQueue();
+}
+
+let undoDeleteBusy = false;
+let lastLocalDeleteAt = 0;
+
+async function undoLastDelete() {
+  if (STATE.isLocal === false || undoDeleteBusy) return;
+  undoDeleteBusy = true;
+  try {
+    // 若刚才的乐观删除仍在后台执行，先等它落盘进回收站再撤销，避免竞态
+    const waitStart = Date.now();
+    while ((deleteWorkerRunning || deleteQueue.length) && Date.now() - waitStart < 15000) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    const r = await fetch('/api/delete/undo', { method: 'POST' });
+    const d = await r.json().catch(() => null);
+    if (!d) {
+      toast('恢复失败：服务端响应异常（请先重启服务）');
+      return;
+    }
+    if (d.ok && Array.isArray(d.restored) && d.restored.length) {
+      if (Array.isArray(d.favBases)) {
+        for (const b of d.favBases) favoriteSet.add(b);
+      }
+      const rows = d.restored.map((x) => [x.rel, x.size || 0, x.mt || Date.now()]);
+      const inTargetFolder = currentFolder && !currentFolder.isFavorites && !currentFolder.isDeleteRequests && currentFolder.rel === d.folderRel;
+      const inFavsWithRestored = currentFolder && currentFolder.isFavorites && Array.isArray(d.favBases) && d.favBases.length > 0;
+      if (inTargetFolder || inFavsWithRestored) {
+        const existing = new Set(currentFiles.map(([rel]) => rel));
+        const toAdd = rows.filter(([rel]) => !existing.has(rel));
+        if (toAdd.length) {
+          currentFiles = [...currentFiles, ...toAdd].sort((a, b) => a[0].localeCompare(b[0]));
+          currentGroups = groupFiles(currentFiles);
+          if (currentFolder.isFavorites) updateFavoritesDetailMeta();
+          renderGrid();
+        }
+        if ($('#lb').classList.contains('show') && d.base) {
+          const idx = (window._shownGroups || []).findIndex((x) => x.base === d.base);
+          if (idx >= 0) openLightbox(idx, { mode: 'replace' });
+        }
+      }
+      pull();
+      const firstName = d.restored[0].rel.split('/').pop();
+      const remTxt = d.remaining > 0 ? `（还可撤销 ${d.remaining} 次）` : '';
+      toast(`已恢复 ${d.restored.length} 个文件：${firstName}${remTxt}`);
+    } else if (d.expired) {
+      lastLocalDeleteAt = 0;
+      toast(d.error || `已超过 5 分钟撤销时限，请到系统${trashName()}中手动恢复`);
+    } else if (d.empty) {
+      if (lastLocalDeleteAt && Date.now() - lastLocalDeleteAt > 5 * 60 * 1000) {
+        lastLocalDeleteAt = 0;
+        toast(`已超过 5 分钟撤销时限，请到系统${trashName()}中手动恢复`);
+      } else {
+        toast('暂无可恢复的删除记录');
+      }
+    } else {
+      toast('恢复失败：' + (d.error || '未知错误'));
+    }
+  } catch (e) {
+    toast('恢复失败：' + e.message);
+  } finally {
+    undoDeleteBusy = false;
+  }
 }
 
 function showDelModalEl() {
@@ -546,6 +611,14 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.preventDefault(); closeRootModal(); }
     return;
   }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && !e.repeat) {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
+    if (STATE.isLocal !== false) {
+      e.preventDefault();
+      undoLastDelete();
+    }
+    return;
+  }
   if ($('#lb').classList.contains('show')) {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
     if (e.key === 'Escape') {
@@ -600,6 +673,14 @@ document.addEventListener('keydown', (e) => {
       if (g && !isVideoGroup(g) && g.items.find((x) => x.kind === 'raw')) {
         e.preventDefault();
         toggleRawClip();
+      }
+      return;
+    }
+    if ((e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat) {
+      const g = (window._shownGroups || [])[lbIndex];
+      if (g && isVideoGroup(g) && typeof toggleVideoMuted === 'function') {
+        e.preventDefault();
+        toggleVideoMuted();
       }
       return;
     }

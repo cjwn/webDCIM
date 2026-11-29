@@ -116,22 +116,39 @@ function renderLbSharpUI() {
   const s = lbCurrentSharp;
   if (!s) return;
   const cls = s.score >= 65 ? 'good' : (s.score >= 42 ? 'mid' : 'bad');
+  const isFace = s.mode === 'face';
+  const isAf = s.mode === 'af';
   const notes = [];
-  if (s.backFocus) notes.push(`疑似跑焦（背景 ${s.bgScore}）`);
+  if (isFace && s.afPoint && s.afOnFace === false) {
+    notes.push('对焦点未在面部');
+  }
+  if (s.backFocus) {
+    notes.push(isAf ? `疑似跑焦（全图 ${s.bgScore}）` : (isFace ? `疑似跑焦（背景 ${s.bgScore}）` : `主体偏虚（边缘 ${s.bgScore}）`));
+  }
   if (s.motionSuspected) notes.push(`疑似${s.motionDir}手抖拖影`);
   if (s.score < 65) {
     const slow = parseExifSlowShutter(lbCurrentExif);
     if (slow) notes.push(slow);
   }
-  const isFace = s.mode === 'face';
-  const tip = isFace
-    ? `YuNet 人脸眼部 1:1 各向同性锐度（${s.dims || ''}）\n` +
-      `眼带边缘宽 ${s.bestW}px（≤1.8 锐利 / ≥2.8 模糊）· 背景最锐 ${s.bgScore} 分\n` +
-      `噪声估计 σ=${s.noiseSigma} · 耗时 ${s.ms}ms`
-    : `对比度无关边缘宽度（${s.src || '1:1'} · ${s.dims || ''}）\n` +
-      `最锐边缘宽 ${s.bestW}px（≤1.5 锐利 / ≥2.0 模糊）· 合焦区 ${s.sharpTiles}/48 块\n` +
+  const totalTiles = s.totalTiles || (s.cols && s.rows ? s.cols * s.rows : 48);
+  let tip;
+  if (isFace) {
+    const afLine = s.afPoint
+      ? `\n机身对焦点（${s.afPoint.brand}）：${s.afOnFace ? '已落在面部' : '未落在面部'}`
+      : '';
+    tip = `YuNet 人脸眼部 1:1 各向同性锐度（${s.dims || ''}）\n` +
+      `眼带边缘宽 ${s.bestW}px（≤1.6 锐利 / ≥2.6 模糊）· 全图最锐 ${s.bgScore} 分${afLine}\n` +
       `噪声估计 σ=${s.noiseSigma} · 耗时 ${s.ms}ms`;
-  const badgePrefix = isFace ? '👤 ' : '';
+  } else if (isAf) {
+    tip = `机身对焦点 1:1 锐度（${s.afPoint ? s.afPoint.brand : 'AF'} · ${s.dims || ''}）\n` +
+      `对焦区边缘宽 ${s.bestW}px（≤1.45 锐利 / ≥1.95 模糊）· 全图最锐 ${s.bgScore} 分\n` +
+      `合焦区 ${s.sharpTiles}/${totalTiles} 块 · 噪声估计 σ=${s.noiseSigma} · 耗时 ${s.ms}ms`;
+  } else {
+    tip = `对比度无关边缘宽度（${s.src || '1:1'} · ${s.dims || ''}）\n` +
+      `主体综合边缘宽 ${s.bestW}px（≤1.45 锐利 / ≥1.95 模糊）· 合焦区 ${s.sharpTiles}/${totalTiles} 块\n` +
+      `噪声估计 σ=${s.noiseSigma} · 耗时 ${s.ms}ms`;
+  }
+  const badgePrefix = isFace ? '👤 ' : (isAf ? '⌖ ' : '');
   el.style.color = '';
   el.innerHTML = `<span class="sharp-badge ${cls}" title="${escHtml(tip)}">${badgePrefix}${s.score} · ${s.grade}</span>` +
     (notes.length ? `<span class="sharp-sub">${escHtml(notes.join(' · '))}</span>` : '');
@@ -519,6 +536,26 @@ function renderFocusPeakingOverlay() {
     ctx.stroke();
   }
 
+  // 若有机身 EXIF 对焦点，在峰值图层上绘制相机对焦点框与中心十字，直观展示焦点落点
+  if (meta && meta.afPoint) {
+    const af = meta.afPoint;
+    const cx = af.x * w, cy = af.y * h;
+    const aw = Math.max(18, (af.w || 0.06) * w);
+    const ah = Math.max(18, (af.h || 0.06) * h);
+    const ax = cx - aw / 2, ay = cy - ah / 2;
+    const offTarget = (meta.mode === 'face' && meta.afOnFace === false) || meta.backFocus;
+    ctx.strokeStyle = offTarget
+      ? 'rgba(255, 118, 118, 0.95)'
+      : (meta.score >= 65 ? 'rgba(94, 234, 212, 0.95)' : 'rgba(255, 209, 102, 0.95)');
+    ctx.lineWidth = Math.max(1.5, w / 440);
+    ctx.strokeRect(ax, ay, aw, ah);
+    const tick = Math.max(3, Math.min(7, Math.min(aw, ah) * 0.22));
+    ctx.beginPath();
+    ctx.moveTo(cx - tick, cy); ctx.lineTo(cx + tick, cy);
+    ctx.moveTo(cx, cy - tick); ctx.lineTo(cx, cy + tick);
+    ctx.stroke();
+  }
+
   lbSyncPeakBox();
   pk.classList.add('show');
   lbApply();
@@ -530,7 +567,7 @@ function renderFocusPeakingOverlay() {
 async function fetchServerSharpness(rel) {
   if (!rel) return null;
   try {
-    const r = await fetch('/api/sharpness?rel=' + enc(rel) + '&v=5');
+    const r = await fetch('/api/sharpness?rel=' + enc(rel) + '&v=6');
     if (!r.ok) return null;
     const d = await r.json();
     return (d && d.ok && d.sharpness) ? d.sharpness : null;

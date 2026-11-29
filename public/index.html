@@ -143,6 +143,12 @@
       <button data-q="full">原图</button>
     </div>
     <div id="qualityNote" style="margin-top:6px;color:var(--fg3);font-size:11px"></div>
+    <div id="videoMuteWrap" style="margin-top:14px;display:none">
+      <div class="seg" id="videoMuteSeg">
+        <button data-mute="1" class="active" title="视频默认静音播放，切换下一条视频时保持记住（快捷键 M）">🔇 静音播放 [M]</button>
+        <button data-mute="0" title="恢复视频声音播放，切换下一条视频时保持记住（快捷键 M）">🔊 有声播放</button>
+      </div>
+    </div>
     <div id="peakWrap" style="margin-top:10px;display:none">
       <div class="seg peak-seg" id="peakSeg">
         <button id="btnFocusPeak" class="peak-main" style="flex:1" title="在画面上以绿色高亮标出最锐利的合焦边缘，直观判断对焦是否落在主体上（快捷键 P）">🎯 峰值对焦 [P]</button>
@@ -213,15 +219,15 @@
       </div>
       <div class="raw-row">
         <div class="seg raw-wb-seg" id="rawTempSeg">
-          <button data-wt="-35">冷</button>
-          <button data-wt="-15">偏冷</button>
+          <button data-wt="-80">冷</button>
+          <button data-wt="-35">偏冷</button>
           <button data-wt="0" class="active">原图</button>
-          <button data-wt="15">偏暖</button>
-          <button data-wt="35">暖</button>
+          <button data-wt="35">偏暖</button>
+          <button data-wt="80">暖</button>
         </div>
         <div class="raw-step">
-          <button id="btnTempMinus" title="更冷 -5（最低 -100）">−</button>
-          <button id="btnTempPlus" title="更暖 +5（最高 +100）">+</button>
+          <button id="btnTempMinus" title="更冷 -10（最低 -200）">−</button>
+          <button id="btnTempPlus" title="更暖 +10（最高 +200）">+</button>
         </div>
       </div>
       <div class="raw-head"><span>RAW 色调</span><span class="rv" id="rawTintVal">0</span></div>

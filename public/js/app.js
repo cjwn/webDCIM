@@ -79,19 +79,21 @@ function formatRawEditSummary(e) {
   return parts.join(' · ');
 }
 function rawThumbUrlFor(rawRel, edit) {
-  return `/api/rawthumb?rel=${enc(rawRel)}&ev=${enc(edit.ev || 0)}&sh=${enc(edit.sh || 0)}&hl=${enc(edit.hl || 0)}&wt=${enc(edit.temp || 0)}&wn=${enc(edit.tint || 0)}&sk=${enc(edit.skin || 0)}&sw=${enc(edit.whiten || 0)}&sr=${enc(edit.rosy || 0)}&v=28`;
+  return `/api/rawthumb?rel=${enc(rawRel)}&ev=${enc(edit.ev || 0)}&sh=${enc(edit.sh || 0)}&hl=${enc(edit.hl || 0)}&wt=${enc(edit.temp || 0)}&wn=${enc(edit.tint || 0)}&sk=${enc(edit.skin || 0)}&sw=${enc(edit.whiten || 0)}&sr=${enc(edit.rosy || 0)}&v=29`;
 }
 function thumbSrcForGroup(g) {
   const raw = g && g.items && g.items.find((x) => x.kind === 'raw');
   const edit = (raw && g.base) ? getSavedRawEdit(g.base) : null;
   if (raw && edit) return rawThumbUrlFor(raw.rel, edit);
-  return '/api/prev?rel=' + enc(g.preview.rel);
+  const bust = g.preview.kind === 'raw' || g.preview.kind === 'heif';
+  return '/api/prev?rel=' + enc(g.preview.rel) + (bust ? '&pv=2' : '');
 }
 function coverSrcForRel(coverRel) {
   if (!coverRel) return '';
   const edit = getSavedRawEdit(baseOfRel(coverRel));
   if (edit && edit.rel) return rawThumbUrlFor(edit.rel, edit);
-  return '/api/prev?rel=' + enc(coverRel);
+  const bust = /\.(rw2|cr3|cr2|arw|orf|nef|dng|raf|rwl|pef|srw|raw|hif|heic|heif)$/i.test(coverRel);
+  return '/api/prev?rel=' + enc(coverRel) + (bust ? '&pv=2' : '');
 }
 function syncRawEditsFromState(edits) {
   const next = (edits && typeof edits === 'object') ? { ...edits } : {};
@@ -1009,11 +1011,12 @@ function groupFiles(files) {
     g.main = g.items[0];
     g.size = g.items.reduce((a, i) => a + i.size, 0);
     g.kinds = [...new Set(g.items.map((i) => i.kind))];
-    // 同名 HEIF+RAW（如佳能 HDR PQ 的 CR3+HIF）时优先用 HEIF：CR3 内嵌往往不是 JPEG
+    // 优先 JPG（与大图一致且最快）；其次 RAW（有内嵌 JPEG 秒出，无内嵌时 Windows 走 dcraw_emu / macOS 走 sips 完整渲染，
+    // 避免 Windows 上 ffmpeg 无法拼合佳能分块 HIF 导致缩略图只显示左上角一小块瓦片）
     g.preview =
-      g.items.find((i) => i.kind === 'heif') ||
-      g.items.find((i) => i.kind === 'raw') ||
       g.items.find((i) => i.kind === 'jpg') ||
+      g.items.find((i) => i.kind === 'raw') ||
+      g.items.find((i) => i.kind === 'heif') ||
       g.items.find((i) => i.kind === 'video') || g.items[0];
   }
   if (currentFolder && currentFolder.isFavorites) {
