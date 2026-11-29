@@ -35,26 +35,244 @@ function toast(msg) {
 
 // ---------------------------------------------------------------- 状态
 const FAV_FOLDER_REL = '__favorites__';
+const DEL_REQ_FOLDER_REL = '__delete_requests__';
+const isVirtualFolder = (f) => !!(f && (f.isFavorites || f.isDeleteRequests));
 const baseOfRel = (rel) => {
   const s = String(rel || '').replace(/\\/g, '/');
   const slash = s.lastIndexOf('/');
   const dot = s.lastIndexOf('.');
   return dot > slash ? s.slice(0, dot) : s;
 };
-let STATE = { folders: [], totals: {}, favorites: { count: 0, files: 0, bytes: 0, bases: [] }, status: 'idle', progress: {} };
+let STATE = {
+  folders: [],
+  totals: {},
+  favorites: { count: 0, files: 0, bytes: 0, bases: [] },
+  deleteRequests: { count: 0, files: 0, bytes: 0 },
+  status: 'idle',
+  progress: {},
+};
 let favoriteSet = new Set();
 const favPendingIntent = new Map(); // base -> { target, seq }（防连按竞态）
 const aliasPendingIntent = new Map(); // folder rel -> { alias, seq }（防轮询覆盖正在保存的相册名）
 let aliasIntentSeq = 0;
+const coverPendingIntent = new Map(); // folder rel -> { cover, coverKind, customCover, seq }（防轮询覆盖正在保存的封面）
+let coverIntentSeq = 0;
+let rawEditsMap = {}; // base -> { rel, ev, sh, hl, temp, tint, updatedAt }
+const rawEditPendingIntent = new Map(); // base -> { edit, seq }
+let rawEditIntentSeq = 0;
 let favoriteAddedAt = {};
+let delReqRequestedAt = {};
 let favDirtyInDetail = false;
 const isGroupFavorited = (g) => !!(g && g.base && favoriteSet.has(g.base));
+const getSavedRawEdit = (base) => (base && rawEditsMap[base]) ? rawEditsMap[base] : null;
+function formatRawEditSummary(e) {
+  if (!e) return '';
+  const parts = [];
+  if (e.ev) parts.push(`${e.ev > 0 ? '+' : ''}${e.ev} EV`);
+  if (e.sh) parts.push(`暗部 ${Math.round(e.sh * 100)}%`);
+  if (e.hl) parts.push(`高光 -${Math.round(e.hl * 100)}%`);
+  if (e.temp) parts.push(`色温 ${e.temp > 0 ? '+' : ''}${Math.round(e.temp)}`);
+  if (e.tint) parts.push(`色调 ${e.tint > 0 ? '+' : ''}${Math.round(e.tint)}`);
+  if (e.skin) parts.push(`肤色 ${Math.round(e.skin * 100)}%`);
+  if (e.whiten) parts.push(`美白 ${Math.round(e.whiten * 100)}%`);
+  if (e.rosy) parts.push(`粉嫩 ${Math.round(e.rosy * 100)}%`);
+  return parts.join(' · ');
+}
+function rawThumbUrlFor(rawRel, edit) {
+  return `/api/rawthumb?rel=${enc(rawRel)}&ev=${enc(edit.ev || 0)}&sh=${enc(edit.sh || 0)}&hl=${enc(edit.hl || 0)}&wt=${enc(edit.temp || 0)}&wn=${enc(edit.tint || 0)}&sk=${enc(edit.skin || 0)}&sw=${enc(edit.whiten || 0)}&sr=${enc(edit.rosy || 0)}&v=28`;
+}
+function thumbSrcForGroup(g) {
+  const raw = g && g.items && g.items.find((x) => x.kind === 'raw');
+  const edit = (raw && g.base) ? getSavedRawEdit(g.base) : null;
+  if (raw && edit) return rawThumbUrlFor(raw.rel, edit);
+  return '/api/prev?rel=' + enc(g.preview.rel);
+}
+function coverSrcForRel(coverRel) {
+  if (!coverRel) return '';
+  const edit = getSavedRawEdit(baseOfRel(coverRel));
+  if (edit && edit.rel) return rawThumbUrlFor(edit.rel, edit);
+  return '/api/prev?rel=' + enc(coverRel);
+}
+function syncRawEditsFromState(edits) {
+  const next = (edits && typeof edits === 'object') ? { ...edits } : {};
+  for (const [b, intent] of rawEditPendingIntent.entries()) {
+    if (intent.edit) next[b] = intent.edit;
+    else delete next[b];
+  }
+  rawEditsMap = next;
+}
+const EDIT_MARK_SVG = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><line x1="2.5" y1="4.5" x2="13.5" y2="4.5"/><circle cx="5.5" cy="4.5" r="1.5" fill="currentColor" stroke="none"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><circle cx="10.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><line x1="2.5" y1="11.5" x2="13.5" y2="11.5"/><circle cx="7" cy="11.5" r="1.5" fill="currentColor" stroke="none"/></svg>';
+function syncGridEditCard(base, edit) {
+  const groups = window._shownGroups || [];
+  const idx = groups.findIndex((x) => x.base === base);
+  if (idx >= 0) {
+    const g = groups[idx];
+    const card = document.querySelector(`#grid .card[data-i="${idx}"]`);
+    if (card) {
+      let mark = card.querySelector('.edit-mark');
+      if (edit) {
+        const tip = '已调色：' + formatRawEditSummary(edit);
+        if (!mark) {
+          mark = document.createElement('span');
+          mark.className = 'edit-mark';
+          mark.innerHTML = EDIT_MARK_SVG;
+          card.appendChild(mark);
+        }
+        mark.title = tip;
+      } else if (mark) {
+        mark.remove();
+      }
+      const nextSrc = thumbSrcForGroup(g);
+      const img = card.querySelector('img');
+      if (img) {
+        img.dataset.src = nextSrc;
+        if (img.getAttribute('src')) img.src = nextSrc;
+      }
+    }
+  }
+  // 若总览页封面正好是这张照片，同步刷新总览封面图
+  if (STATE && Array.isArray(STATE.folders)) {
+    for (const f of STATE.folders) {
+      if (!f.cover || baseOfRel(f.cover) !== base) continue;
+      const row = document.querySelector(`#overview .row[data-rel="${CSS.escape(f.rel)}"] img.cover`);
+      if (row) row.src = coverSrcForRel(f.cover);
+    }
+  }
+}
 const normalizeAlbumAlias = (s) => String(s == null ? '' : s).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80);
 function syncAliasesFromState() {
   if (!aliasPendingIntent.size || !Array.isArray(STATE.folders)) return;
   for (const f of STATE.folders) {
     const intent = aliasPendingIntent.get(f.rel);
     if (intent) f.alias = intent.alias;
+  }
+}
+function syncCoversFromState() {
+  if (!coverPendingIntent.size || !Array.isArray(STATE.folders)) return;
+  for (const f of STATE.folders) {
+    const intent = coverPendingIntent.get(f.rel);
+    if (intent) {
+      f.cover = intent.cover;
+      f.coverKind = intent.coverKind;
+      f.customCover = intent.customCover;
+    }
+  }
+}
+function coverCandidateRelForGroup(g) {
+  if (!g || !Array.isArray(g.items)) return '';
+  const picked =
+    g.items.find((x) => x.kind === 'jpg') ||
+    g.items.find((x) => x.kind === 'heif') ||
+    g.items.find((x) => x.kind === 'raw') ||
+    g.items.find((x) => x.kind === 'video');
+  return picked ? picked.rel : '';
+}
+function isGroupCurrentCover(g, folder = currentFolder) {
+  if (!g || !g.base || !folder || isVirtualFolder(folder) || !folder.cover) return false;
+  return baseOfRel(folder.cover) === g.base;
+}
+function syncGridCoverButtons() {
+  if (!currentFolder || isVirtualFolder(currentFolder)) return;
+  const groups = window._shownGroups || [];
+  document.querySelectorAll('#grid .card .cover-btn').forEach((btn) => {
+    const card = btn.closest('.card');
+    const g = card && groups[+card.dataset.i];
+    const isCov = isGroupCurrentCover(g, currentFolder);
+    btn.classList.toggle('is-cover', isCov);
+    btn.textContent = isCov ? '✓ 当前封面' : '设为封面';
+    btn.title = isCov ? '当前相册封面' : '设为相册封面';
+  });
+}
+function syncOverviewFolderCover(folderRel, coverRel, coverKind) {
+  const row = document.querySelector(`#overview .row[data-rel="${CSS.escape(folderRel)}"]`);
+  if (!row) return;
+  if (thumbMode !== 'auto' || !coverRel) return;
+  const img = row.querySelector('.coverwrap img.cover');
+  if (img) {
+    img.src = coverSrcForRel(coverRel);
+    const wrap = img.parentElement;
+    if (wrap) {
+      let vb = wrap.querySelector('.vbadge');
+      if (coverKind === 'video') {
+        if (!vb) {
+          vb = document.createElement('span');
+          vb.className = 'vbadge';
+          vb.textContent = '▶';
+          wrap.appendChild(vb);
+        }
+      } else if (vb) {
+        vb.remove();
+      }
+    }
+  } else {
+    render();
+  }
+}
+async function setCurrentFolderCover(g) {
+  if (!g || !currentFolder || isVirtualFolder(currentFolder)) return;
+  const coverRel = coverCandidateRelForGroup(g);
+  if (!coverRel) {
+    toast('该文件类型不可设为封面');
+    return;
+  }
+  if (isGroupCurrentCover(g, currentFolder)) {
+    toast('已是当前相册封面');
+    return;
+  }
+  const folderRel = currentFolder.rel;
+  const prev = {
+    cover: currentFolder.cover || null,
+    coverKind: currentFolder.coverKind || null,
+    customCover: currentFolder.customCover || '',
+  };
+  const nextKind = extKind(coverRel);
+  const seq = ++coverIntentSeq;
+  coverPendingIntent.set(folderRel, { cover: coverRel, coverKind: nextKind, customCover: coverRel, seq });
+
+  const applyLocal = (c) => {
+    if (currentFolder && currentFolder.rel === folderRel) {
+      currentFolder.cover = c.cover;
+      currentFolder.coverKind = c.coverKind;
+      currentFolder.customCover = c.customCover;
+    }
+    const sf = STATE.folders.find((x) => x.rel === folderRel);
+    if (sf) {
+      sf.cover = c.cover;
+      sf.coverKind = c.coverKind;
+      sf.customCover = c.customCover;
+    }
+    syncGridCoverButtons();
+    if (typeof syncLbCoverUI === 'function') syncLbCoverUI();
+    syncOverviewFolderCover(folderRel, c.cover, c.coverKind);
+  };
+
+  applyLocal({ cover: coverRel, coverKind: nextKind, customCover: coverRel });
+
+  try {
+    const r = await fetch('/api/folder/cover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rel: folderRel, cover: coverRel }),
+    });
+    const d = await r.json();
+    if (!d || !d.ok) throw new Error((d && d.error) || '设置封面失败');
+    const curIntent = coverPendingIntent.get(folderRel);
+    if (curIntent && curIntent.seq === seq) {
+      coverPendingIntent.delete(folderRel);
+      applyLocal({
+        cover: d.cover || coverRel,
+        coverKind: d.coverKind || nextKind,
+        customCover: d.customCover || coverRel,
+      });
+      toast('已设为相册封面');
+    }
+  } catch (e) {
+    const curIntent = coverPendingIntent.get(folderRel);
+    if (curIntent && curIntent.seq === seq) {
+      coverPendingIntent.delete(folderRel);
+      applyLocal(prev);
+      toast('设置封面失败：' + (e.message || e));
+    }
   }
 }
 function syncFavoritesFromState(fav) {
@@ -155,16 +373,24 @@ async function pull() {
     const r = await fetch('/api/state');
     STATE = await r.json();
     syncFavoritesFromState(STATE.favorites);
+    syncRawEditsFromState(STATE.rawEdits);
     syncAliasesFromState();
-    if (currentFolder && !currentFolder.isFavorites) {
+    syncCoversFromState();
+    if (currentFolder && !isVirtualFolder(currentFolder)) {
       const freshFolder = STATE.folders.find((x) => x.rel === currentFolder.rel);
       if (freshFolder) currentFolder = freshFolder;
       syncDetailAliasInput();
+      syncGridCoverButtons();
+      if (typeof syncLbCoverUI === 'function') syncLbCoverUI();
     }
     renderHeader();
     render();
     // 首次加载时带 #folder=... 的地址（刷新/分享），数据到了再打开
-    if (pendingNav && pendingNav.folder && (pendingNav.folder === FAV_FOLDER_REL || STATE.folders.some((f) => f.rel === pendingNav.folder))) {
+    if (pendingNav && pendingNav.folder && (
+      pendingNav.folder === FAV_FOLDER_REL ||
+      (pendingNav.folder === DEL_REQ_FOLDER_REL && STATE.isLocal !== false) ||
+      STATE.folders.some((f) => f.rel === pendingNav.folder)
+    )) {
       const nav = pendingNav; pendingNav = null;
       // 先把当前那条历史记成"总览页"，再 push 一个文件夹条目，这样后退是回总览而不是离开网站
       history.replaceState(null, '', location.pathname + location.search);
@@ -235,6 +461,18 @@ function renderHeader() {
       favBtn.title = cnt > 0
         ? `查看收藏相册（${fmtNum(cnt)} 张 · ${fmtNum(fav.files || cnt)} 个文件 · ${fmtSize(fav.bytes || 0)}）`
         : '收藏相册（还没有收藏照片，在大图按 D 键可收藏）';
+    }
+  }
+  const delReqBtn = $('#btnDelReqAlbum');
+  if (delReqBtn) {
+    const dr = STATE.deleteRequests || { count: 0, files: 0, bytes: 0 };
+    const drCnt = dr.count || 0;
+    const showDelReq = showHdrActions && STATE.isLocal !== false && drCnt > 0;
+    delReqBtn.style.display = showDelReq ? '' : 'none';
+    if (showDelReq) {
+      const cntEl = $('#hdrDelReqCount');
+      if (cntEl) cntEl.textContent = fmtNum(drCnt);
+      delReqBtn.title = `查看远程删除申请（${fmtNum(drCnt)} 项 · ${fmtNum(dr.files || drCnt)} 个文件 · ${fmtSize(dr.bytes || 0)}）`;
     }
   }
   $('#tFolders').textContent = fmtNum(t.folders);
@@ -436,7 +674,7 @@ function render() {
       const samp = (f.exif || {}).sample || {};
       const sub = f.subdirs && f.subdirs.length ? `${f.subdirs.length} 个子文件夹` : '';
       const cover = (thumbMode === 'auto' && f.cover)
-        ? `<div class="coverwrap"><img class="cover" loading="lazy" src="/api/prev?rel=${enc(f.cover)}" alt="">` +
+        ? `<div class="coverwrap"><img class="cover" loading="lazy" src="${coverSrcForRel(f.cover)}" alt="">` +
           (f.coverKind === 'video' ? '<span class="vbadge">▶</span>' : '') + '</div>'
         : `<div class="cover ph"><b>${f.name.slice(0, 4)}</b>${f.name.slice(5) || '&nbsp;'}</div>`;
       const alias = f.alias || '';
@@ -499,6 +737,7 @@ $('#btnCamOnly').addEventListener('click', () => {
   render();
 });
 $('#btnFavAlbum').addEventListener('click', () => openFolder(FAV_FOLDER_REL));
+$('#btnDelReqAlbum').addEventListener('click', () => openFolder(DEL_REQ_FOLDER_REL));
 $('#overview').addEventListener('click', (e) => {
   if (e.target.closest('#btnPickEmpty')) { openRootModal(); return; }
   const yh = e.target.closest('.year-h');
@@ -610,11 +849,58 @@ function refreshFavoritesDetailFromLocal() {
   renderGrid();
 }
 
+function updateDeleteRequestsDetailMeta() {
+  if (!currentFolder || !currentFolder.isDeleteRequests) return;
+  let bytes = 0, rawN = 0, photoN = 0, videoN = 0;
+  for (const [rel, size] of currentFiles) {
+    bytes += size;
+    const k = extKind(rel);
+    if (k === 'raw') rawN++;
+    if (k === 'jpg' || k === 'raw' || k === 'heif') photoN++;
+    if (k === 'video') videoN++;
+  }
+  $('#dMeta').innerHTML = [
+    `<span>待删 <b>${fmtNum(currentGroups.length)}</b> 项</span>`,
+    `<span>文件 <b>${fmtNum(currentFiles.length)}</b></span>`,
+    `<span>总大小 <b>${fmtSize(bytes)}</b></span>`,
+    photoN ? `<span>照片文件 <b>${fmtNum(photoN)}</b>${rawN ? `（RAW ${fmtNum(rawN)}）` : ''}</span>` : '',
+    videoN ? `<span>视频 <b>${fmtNum(videoN)}</b></span>` : '',
+  ].filter(Boolean).join('');
+
+  const hasItems = currentFiles.length > 0 && STATE.isLocal !== false;
+  const approveBtn = $('#btnApproveAllDelReq');
+  const rejectBtn = $('#btnRejectAllDelReq');
+  if (approveBtn) {
+    approveBtn.style.display = hasItems ? '' : 'none';
+    if (hasItems) {
+      approveBtn.textContent = `🗑 一键删除全部 (${fmtNum(currentFiles.length)} 个文件 · ${fmtSize(bytes)})`;
+      approveBtn.title = `将全部 ${fmtNum(currentFiles.length)} 个申请删除的文件（共 ${fmtSize(bytes)}）移入系统回收站/废纸篓`;
+    }
+  }
+  if (rejectBtn) rejectBtn.style.display = hasItems ? '' : 'none';
+
+  STATE.deleteRequests = {
+    ...(STATE.deleteRequests || {}),
+    count: currentGroups.length,
+    files: currentFiles.length,
+    bytes,
+  };
+  renderHeader();
+}
+
 async function openFolder(rel, opts = {}) {
   const isFav = rel === FAV_FOLDER_REL;
+  const isDelReq = rel === DEL_REQ_FOLDER_REL;
+  if (isDelReq && STATE.isLocal === false) {
+    toast('仅本机可查看删除申请');
+    return;
+  }
+  const isVirt = isFav || isDelReq;
   const f = isFav
     ? { rel: FAV_FOLDER_REL, name: '收藏相册', isFavorites: true }
-    : STATE.folders.find((x) => x.rel === rel);
+    : (isDelReq
+      ? { rel: DEL_REQ_FOLDER_REL, name: '删除申请', isDeleteRequests: true }
+      : STATE.folders.find((x) => x.rel === rel));
   if (!f) return;
   currentFolder = f;
   favDirtyInDetail = false;
@@ -625,16 +911,23 @@ async function openFolder(rel, opts = {}) {
     if (location.hash !== hash) history.pushState({ folder: rel }, '', hash);
   }
   const openBtn = $('#btnOpenFolder');
-  if (openBtn) openBtn.style.display = isFav ? 'none' : '';
+  if (openBtn) openBtn.style.display = isVirt ? 'none' : '';
+  const approveBtn = $('#btnApproveAllDelReq');
+  if (approveBtn) approveBtn.style.display = 'none';
+  const rejectBtn = $('#btnRejectAllDelReq');
+  if (rejectBtn) rejectBtn.style.display = 'none';
   const aliasInput = $('#dAlias');
   if (aliasInput) {
-    aliasInput.style.display = isFav ? 'none' : '';
-    aliasInput.value = isFav ? '' : (f.alias || '');
-    aliasInput.classList.toggle('has-val', !isFav && !!f.alias);
+    aliasInput.style.display = isVirt ? 'none' : '';
+    aliasInput.value = isVirt ? '' : (f.alias || '');
+    aliasInput.classList.toggle('has-val', !isVirt && !!f.alias);
   }
-  $('#dTitle').textContent = isFav ? '★ 收藏相册' : f.name;
+  $('#dTitle').textContent = isFav ? '★ 收藏相册' : (isDelReq ? '🗑 删除申请' : f.name);
   if (isFav) {
     $('#dMeta').innerHTML = '<span>读取收藏中…</span>';
+    $('#dSubs').innerHTML = '';
+  } else if (isDelReq) {
+    $('#dMeta').innerHTML = '<span>读取删除申请中…</span>';
     $('#dSubs').innerHTML = '';
   } else {
     const k = folderKinds(f);
@@ -656,20 +949,39 @@ async function openFolder(rel, opts = {}) {
   }
 
   $('#grid').innerHTML = '<div class="empty">读取中…</div>';
-  const endpoint = isFav ? '/api/favorites' : ('/api/folder?rel=' + enc(rel));
+  const endpoint = isFav ? '/api/favorites' : (isDelReq ? '/api/delete-requests' : ('/api/folder?rel=' + enc(rel)));
   const r = await fetch(endpoint);
   const data = await r.json();
   if (!currentFolder || currentFolder.rel !== rel) return;
+  if (isDelReq && data && data.ok === false) {
+    toast(data.error || '无法读取删除申请');
+    closeDetail(false);
+    return;
+  }
   if (isFav) favoriteAddedAt = data.addedAt || {};
-  else if (typeof data.alias === 'string' && !aliasPendingIntent.has(rel)) {
-    currentFolder.alias = data.alias;
+  else if (isDelReq) delReqRequestedAt = data.requestedAt || {};
+  else {
     const stateFolder = STATE.folders.find((x) => x.rel === rel);
-    if (stateFolder) stateFolder.alias = data.alias;
-    syncDetailAliasInput();
+    if (typeof data.alias === 'string' && !aliasPendingIntent.has(rel)) {
+      currentFolder.alias = data.alias;
+      if (stateFolder) stateFolder.alias = data.alias;
+      syncDetailAliasInput();
+    }
+    if (!coverPendingIntent.has(rel) && 'cover' in data) {
+      currentFolder.cover = data.cover || null;
+      currentFolder.coverKind = data.coverKind || null;
+      currentFolder.customCover = data.customCover || '';
+      if (stateFolder) {
+        stateFolder.cover = currentFolder.cover;
+        stateFolder.coverKind = currentFolder.coverKind;
+        stateFolder.customCover = currentFolder.customCover;
+      }
+    }
   }
   currentFiles = (data.fileList || []).filter(([r2]) => !pendingDeleteRels.has(r2));
   currentGroups = groupFiles(currentFiles);
   if (isFav) updateFavoritesDetailMeta();
+  else if (isDelReq) updateDeleteRequestsDetailMeta();
   renderGrid();
   // 地址里带了 &p=xxx（刷新 / 分享 / 前进后退）就直接弹出那张
   if (opts.photo) {
@@ -706,6 +1018,8 @@ function groupFiles(files) {
   }
   if (currentFolder && currentFolder.isFavorites) {
     out.sort((a, b) => ((favoriteAddedAt[b.base] || 0) - (favoriteAddedAt[a.base] || 0)) || a.base.localeCompare(b.base));
+  } else if (currentFolder && currentFolder.isDeleteRequests) {
+    out.sort((a, b) => ((delReqRequestedAt[b.base] || 0) - (delReqRequestedAt[a.base] || 0)) || a.base.localeCompare(b.base));
   } else {
     out.sort((a, b) => a.base.localeCompare(b.base));
   }
@@ -727,7 +1041,9 @@ function renderGrid() {
   if (!shown.length) {
     const emptyMsg = (currentFolder && currentFolder.isFavorites && !groups.length)
       ? '还没有收藏任何照片。浏览任意文件夹大图时，按 D 键或点击「收藏」按钮即可加入这里。'
-      : '这里没有可显示的项目';
+      : ((currentFolder && currentFolder.isDeleteRequests && !groups.length)
+        ? '暂无待处理的删除申请。'
+        : '这里没有可显示的项目');
     $('#grid').innerHTML = `<div class="empty">${emptyMsg}</div>`;
     $('#gridHint').textContent = '';
     window._shownGroups = [];
@@ -736,19 +1052,26 @@ function renderGrid() {
   $('#gridHint').textContent = `${shown.length} 项` + (groups.length !== shown.length ? ` / 共 ${groups.length}` : '') +
     (thumbMode === 'off' ? ' · 点击卡片加载缩略图，再点一次看大图' : ' · 点击看大图');
 
-  const isFavView = !!(currentFolder && currentFolder.isFavorites);
+  const isVirtView = isVirtualFolder(currentFolder);
+  const coverBtnHtml = (g) => {
+    if (isVirtView || !coverCandidateRelForGroup(g)) return '';
+    const isCov = isGroupCurrentCover(g, currentFolder);
+    return `<button type="button" class="cover-btn${isCov ? ' is-cover' : ''}" title="${isCov ? '当前相册封面' : '设为相册封面'}">${isCov ? '✓ 当前封面' : '设为封面'}</button>`;
+  };
   if (thumbMode === 'off') {
     $('#grid').innerHTML = shown.map((g, i) => {
       const tags = g.kinds.map((k) => `<span class="${kindClass(k)}">${KIND_LABEL[k]}</span>`).join('');
       const favMark = isGroupFavorited(g) ? '<span class="fav-mark" title="已收藏">★</span>' : '';
+      const rawEdit = g.kinds.includes('raw') ? getSavedRawEdit(g.base) : null;
+      const editMark = rawEdit ? `<span class="edit-mark" title="${escHtml('已调色：' + formatRawEditSummary(rawEdit))}">${EDIT_MARK_SVG}</span>` : '';
       const name = g.main.name.replace(/\.[^.]+$/, '');
-      const titleText = escHtml((isFavView ? g.main.rel : g.main.name) + ' · ' + fmtSize(g.size) + '（点击加载缩略图）');
+      const titleText = escHtml((isVirtView ? g.main.rel : g.main.name) + ' · ' + fmtSize(g.size) + '（点击加载缩略图）');
       return `<div class="card ph" data-i="${i}" title="${titleText}">
         <span class="e">${g.items.map((x) => x.ext.replace('.', '')).join('+')}</span>
         <span class="n">${escHtml(name)}</span>
         <span class="s">${fmtSize(g.size)}</span>
-        ${favMark}
-        <div class="tag">${tags}</div></div>`;
+        ${editMark}${favMark}
+        <div class="tag">${tags}</div>${coverBtnHtml(g)}</div>`;
     }).join('');
     window._shownGroups = shown;
     return;
@@ -757,11 +1080,13 @@ function renderGrid() {
   $('#grid').innerHTML = shown.map((g, i) => {
     const tags = g.kinds.map((k) => `<span class="${kindClass(k)}">${KIND_LABEL[k]}</span>`).join('');
     const favMark = isGroupFavorited(g) ? '<span class="fav-mark" title="已收藏">★</span>' : '';
-    const titleText = escHtml(isFavView ? g.main.rel : g.main.name);
+    const rawEdit = g.kinds.includes('raw') ? getSavedRawEdit(g.base) : null;
+    const editMark = rawEdit ? `<span class="edit-mark" title="${escHtml('已调色：' + formatRawEditSummary(rawEdit))}">${EDIT_MARK_SVG}</span>` : '';
+    const titleText = escHtml(isVirtView ? g.main.rel : g.main.name);
     return `<div class="card loading" data-i="${i}" title="${titleText}">
-      <img data-src="/api/prev?rel=${enc(g.preview.rel)}" alt="" decoding="async" loading="lazy">
-      ${favMark}
-      <div class="tag">${tags}</div></div>`;
+      <img data-src="${thumbSrcForGroup(g)}" alt="" decoding="async" loading="lazy">
+      ${editMark}${favMark}
+      <div class="tag">${tags}</div>${coverBtnHtml(g)}</div>`;
   }).join('');
 
   // 懒加载：只拉“当前视野附近”的，按距视口中心远近排序
@@ -849,7 +1174,7 @@ function loadCardThumb(card, g) {
   img.alt = g.main.name;
   img.onload = () => card.classList.remove('loading');
   img.onerror = () => { card.classList.remove('loading'); toast('这张图无法生成预览'); };
-  img.src = '/api/prev?rel=' + enc(g.preview.rel);
+  img.src = thumbSrcForGroup(g);
   card.querySelectorAll('.e,.n,.s').forEach((n) => n.remove());
   card.prepend(img);
   card.dataset.loaded = '1';
@@ -866,7 +1191,7 @@ $('#filterSeg').addEventListener('click', (e) => {
 // ---------------------------------------------------------------- 自定义相册名称
 function syncDetailAliasInput() {
   const inp = $('#dAlias');
-  if (!inp || !currentFolder || currentFolder.isFavorites) return;
+  if (!inp || !currentFolder || isVirtualFolder(currentFolder)) return;
   if (document.activeElement === inp) return;
   const val = currentFolder.alias || '';
   inp.value = val;
@@ -875,7 +1200,7 @@ function syncDetailAliasInput() {
 
 async function saveCurrentFolderAlias() {
   const inp = $('#dAlias');
-  if (!inp || !currentFolder || currentFolder.isFavorites) return;
+  if (!inp || !currentFolder || isVirtualFolder(currentFolder)) return;
   const rel = currentFolder.rel;
   const prev = currentFolder.alias || '';
   const next = normalizeAlbumAlias(inp.value);
@@ -940,7 +1265,7 @@ if (dAliasInput) {
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      const orig = (currentFolder && !currentFolder.isFavorites) ? (currentFolder.alias || '') : '';
+      const orig = (currentFolder && !isVirtualFolder(currentFolder)) ? (currentFolder.alias || '') : '';
       dAliasInput.value = orig;
       dAliasInput.classList.toggle('has-val', !!orig);
       dAliasInput.blur();
@@ -985,6 +1310,7 @@ function closeDetail(updateHistory = true) {
   currentFiles = [];
   window._shownGroups = [];
   resumeThumbWork();
+  syncDeleteRequestsSummary();
   if (!updateHistory) return;
   if (history.state && history.state.folder) {
     history.back();           // 回到我们 push 的那一条（会触发 popstate）
@@ -1017,4 +1343,30 @@ function applyNav(nav) {
 
 // 浏览器前进/后退
 window.addEventListener('popstate', () => applyNav(parseNav()));
+
+// 本机轻量同步远程删除申请数量（不重绘总览，仅更新顶部右侧按钮）
+let delReqSummaryBusy = false;
+async function syncDeleteRequestsSummary() {
+  if (delReqSummaryBusy || document.hidden) return;
+  if (STATE.isLocal === false || !STATE.root || STATE.status === 'scanning') return;
+  delReqSummaryBusy = true;
+  try {
+    const r = await fetch('/api/delete-requests/summary');
+    const d = await r.json();
+    if (d && d.ok && d.deleteRequests) {
+      const prev = STATE.deleteRequests || {};
+      const next = d.deleteRequests;
+      if (prev.count !== next.count || prev.files !== next.files || prev.bytes !== next.bytes) {
+        STATE.deleteRequests = next;
+        renderHeader();
+      }
+    }
+  } catch {}
+  finally { delReqSummaryBusy = false; }
+}
+setInterval(syncDeleteRequestsSummary, 5000);
+window.addEventListener('focus', syncDeleteRequestsSummary);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) syncDeleteRequestsSummary();
+});
 

@@ -130,11 +130,23 @@ const albumNamesFileFor = (root) => {
   const norm = IS_WIN ? path.resolve(root).toLowerCase() : path.resolve(root);
   return path.join(CACHE_DIR, `albums-${sha1(norm).slice(0, 12)}.json`);
 };
+const albumCoversFileFor = (root) => {
+  const norm = IS_WIN ? path.resolve(root).toLowerCase() : path.resolve(root);
+  return path.join(CACHE_DIR, `covers-${sha1(norm).slice(0, 12)}.json`);
+};
+const deleteReqFileFor = (root) => {
+  const norm = IS_WIN ? path.resolve(root).toLowerCase() : path.resolve(root);
+  return path.join(CACHE_DIR, `delete-requests-${sha1(norm).slice(0, 12)}.json`);
+};
+const rawEditsFileFor = (root) => {
+  const norm = IS_WIN ? path.resolve(root).toLowerCase() : path.resolve(root);
+  return path.join(CACHE_DIR, `raw-edits-${sha1(norm).slice(0, 12)}.json`);
+};
 const ALBUM_ALIAS_MAX_LEN = 80;
 const sanitizeAlbumAlias = (raw) => String(raw == null ? '' : raw).replace(/[\r\n\t]+/g, ' ').trim().slice(0, ALBUM_ALIAS_MAX_LEN);
 function isValidFolderRel(rel) {
   if (!ROOT || typeof rel !== 'string') return false;
-  if (rel === '__favorites__') return false;
+  if (rel === '__favorites__' || rel === '__delete_requests__') return false;
   if (rel === '.') return true;
   if (!rel || rel !== rel.trim() || rel.length > 1024 || rel.includes('\\') || rel.includes('\0') || rel.startsWith('/')) return false;
   if (rel.split('/').some((seg) => !seg || seg === '.' || seg === '..')) return false;
@@ -185,6 +197,107 @@ function saveAlbumNames(rootDir = ROOT) {
   });
   albumNamesSaveChain = job.catch(() => {});
   return job;
+}
+
+let albumCoversMap = new Map(); // folder rel -> custom cover file rel (posix)
+let albumCoversSaveChain = Promise.resolve();
+
+function isCoverFileInFolder(folderRel, coverRel) {
+  if (!ROOT || typeof coverRel !== 'string') return false;
+  if (!coverRel || coverRel !== coverRel.trim() || coverRel.length > 1024 || coverRel.includes('\\') || coverRel.includes('\0') || coverRel.startsWith('/')) return false;
+  if (coverRel.split('/').some((seg) => !seg || seg === '.' || seg === '..')) return false;
+  const abs = resolveRel(coverRel);
+  if (!abs || abs === ROOT) return false;
+  if (folderRel === '.') return !coverRel.includes('/');
+  return coverRel.startsWith(folderRel + '/');
+}
+
+async function loadAlbumCovers(rootDir = ROOT) {
+  albumCoversMap = new Map();
+  if (!rootDir) return;
+  try {
+    const raw = await fsp.readFile(albumCoversFileFor(rootDir), 'utf8');
+    const data = JSON.parse(raw);
+    if (data.root && !sameRoot(path.resolve(data.root), path.resolve(rootDir))) return;
+    const covers = data && typeof data.covers === 'object' && data.covers && !Array.isArray(data.covers) ? data.covers : {};
+    for (const [folderRel, coverRel] of Object.entries(covers)) {
+      if (!folderRel || folderRel === '__favorites__' || folderRel === '__delete_requests__') continue;
+      if (typeof coverRel !== 'string' || !coverRel || coverRel.includes('\\') || coverRel.includes('\0') || coverRel.startsWith('/')) continue;
+      albumCoversMap.set(folderRel, coverRel);
+    }
+  } catch {}
+}
+
+function saveAlbumCovers(rootDir = ROOT) {
+  if (!rootDir) return Promise.resolve();
+  const target = albumCoversFileFor(rootDir);
+  const covers = {};
+  for (const [folderRel, coverRel] of [...albumCoversMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    covers[folderRel] = coverRel;
+  }
+  const payload = JSON.stringify({
+    version: 1,
+    root: rootDir,
+    updatedAt: Date.now(),
+    covers,
+  }, null, 2);
+  const job = albumCoversSaveChain.then(async () => {
+    try {
+      await fsp.mkdir(CACHE_DIR, { recursive: true });
+      const tmp = target + '.tmp';
+      await fsp.writeFile(tmp, payload, 'utf8');
+      await fsp.rename(tmp, target);
+    } catch (e) {
+      console.error('相册封面写入失败:', e.message);
+    }
+  });
+  albumCoversSaveChain = job.catch(() => {});
+  return job;
+}
+
+function resolveEffectiveCover(folder) {
+  const fallback = { cover: (folder && folder.cover) || null, coverKind: (folder && folder.coverKind) || null, customCover: '' };
+  if (!folder) return fallback;
+  const saved = albumCoversMap.get(folder.rel);
+  if (!saved) return fallback;
+  const list = Array.isArray(folder.fileList) ? folder.fileList : [];
+  const exact = list.find(([r]) => r === saved);
+  if (exact) return { cover: exact[0], coverKind: kindOf(exact[0]), customCover: exact[0] };
+  const base = baseOfRel(saved);
+  const siblings = list.map(([r]) => r).filter((r) => baseOfRel(r) === base);
+  const picked =
+    siblings.find((r) => kindOf(r) === 'jpg') ||
+    siblings.find((r) => kindOf(r) === 'heif') ||
+    siblings.find((r) => kindOf(r) === 'raw') ||
+    siblings.find((r) => kindOf(r) === 'video');
+  if (picked) return { cover: picked, coverKind: kindOf(picked), customCover: picked };
+  return fallback;
+}
+
+function pruneDeletedCovers(relSet) {
+  if (!albumCoversMap.size || !relSet || !relSet.size) return Promise.resolve();
+  let changed = false;
+  for (const [folderRel, coverRel] of [...albumCoversMap.entries()]) {
+    if (!relSet.has(coverRel)) continue;
+    const folder = state.folders.find((f) => f.rel === folderRel);
+    if (!folder) {
+      albumCoversMap.delete(folderRel);
+      changed = true;
+      continue;
+    }
+    const base = baseOfRel(coverRel);
+    const siblings = folder.fileList.map(([r]) => r).filter((r) => baseOfRel(r) === base);
+    const picked =
+      siblings.find((r) => kindOf(r) === 'jpg') ||
+      siblings.find((r) => kindOf(r) === 'heif') ||
+      siblings.find((r) => kindOf(r) === 'raw') ||
+      siblings.find((r) => kindOf(r) === 'video');
+    if (picked) albumCoversMap.set(folderRel, picked);
+    else albumCoversMap.delete(folderRel);
+    changed = true;
+  }
+  if (changed) return saveAlbumCovers(ROOT);
+  return Promise.resolve();
 }
 const baseOfRel = (rel) => {
   const s = String(rel || '').replace(/\\/g, '/');
@@ -249,8 +362,7 @@ function saveFavorites(rootDir = ROOT) {
   return job;
 }
 
-function buildFavoritesData() {
-  const bases = [...favoritesMap.keys()];
+function buildFavoritesData(excludeSet = null) {
   const fileList = [];
   const exts = {};
   const kinds = {};
@@ -261,6 +373,7 @@ function buildFavoritesData() {
     for (const folder of state.folders) {
       for (const entry of folder.fileList) {
         const [rel, size] = entry;
+        if (excludeSet && excludeSet.has(rel)) continue;
         const base = baseOfRel(rel);
         if (!favoritesMap.has(base)) continue;
         fileList.push(entry);
@@ -298,6 +411,7 @@ function buildFavoritesData() {
 
   const addedAt = {};
   for (const b of matchedBases) addedAt[b] = favoritesMap.get(b) || 0;
+  const bases = excludeSet ? matchedBases : [...favoritesMap.keys()];
 
   return {
     count: groupRels.size,
@@ -313,8 +427,8 @@ function buildFavoritesData() {
   };
 }
 
-function getFavoritesSummary() {
-  const d = buildFavoritesData();
+function getFavoritesSummary(excludeSet = null) {
+  const d = buildFavoritesData(excludeSet);
   return {
     count: d.count,
     files: d.files,
@@ -323,6 +437,310 @@ function getFavoritesSummary() {
     coverKind: d.coverKind,
     bases: d.bases,
   };
+}
+
+// ---------------------------------------------------------------- RAW 单张调整值持久化（无损参数配方）
+let rawEditsMap = new Map(); // base -> { rel, ev, sh, hl, temp, tint, updatedAt }
+let rawEditsSaveChain = Promise.resolve();
+
+function normalizeRawEditEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const ev = Math.max(-4, Math.min(4, Math.round(Number(raw.ev) * 2) / 2 || 0));
+  const sh = Math.max(0, Math.min(2, Math.round(Number(raw.sh) * 20) / 20 || 0));
+  const hl = Math.max(0, Math.min(2, Math.round(Number(raw.hl) * 20) / 20 || 0));
+  const temp = Math.max(-100, Math.min(100, Math.round(Number(raw.temp) || 0)));
+  const tint = Math.max(-100, Math.min(100, Math.round(Number(raw.tint) || 0)));
+  const skin = Math.max(0, Math.min(2, Math.round(Number(raw.skin) * 20) / 20 || 0));
+  const whiten = Math.max(0, Math.min(2, Math.round(Number(raw.whiten) * 20) / 20 || 0));
+  const rosy = Math.max(0, Math.min(2, Math.round(Number(raw.rosy) * 20) / 20 || 0));
+  if (!ev && !sh && !hl && !temp && !tint && !skin && !whiten && !rosy) return null;
+  const rel = typeof raw.rel === 'string' ? raw.rel.trim() : '';
+  const updatedAt = (typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)) ? raw.updatedAt : Date.now();
+  return { rel, ev, sh, hl, temp, tint, skin, whiten, rosy, updatedAt };
+}
+
+async function loadRawEdits(rootDir = ROOT) {
+  rawEditsMap = new Map();
+  if (!rootDir) return;
+  try {
+    const raw = await fsp.readFile(rawEditsFileFor(rootDir), 'utf8');
+    const data = JSON.parse(raw);
+    if (data.root && !sameRoot(path.resolve(data.root), path.resolve(rootDir))) return;
+    const edits = data && typeof data.edits === 'object' && data.edits && !Array.isArray(data.edits) ? data.edits : {};
+    for (const [base, val] of Object.entries(edits)) {
+      if (!base || base.includes('\\') || base.includes('\0') || base.startsWith('/')) continue;
+      const norm = normalizeRawEditEntry(val);
+      if (norm) rawEditsMap.set(base, norm);
+    }
+  } catch {}
+}
+
+function saveRawEdits(rootDir = ROOT) {
+  if (!rootDir) return Promise.resolve();
+  const target = rawEditsFileFor(rootDir);
+  const edits = {};
+  for (const [base, val] of [...rawEditsMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    edits[base] = val;
+  }
+  const payload = JSON.stringify({
+    version: 1,
+    root: rootDir,
+    updatedAt: Date.now(),
+    edits,
+  }, null, 2);
+  const job = rawEditsSaveChain.then(async () => {
+    try {
+      await fsp.mkdir(CACHE_DIR, { recursive: true });
+      const tmp = target + '.tmp';
+      await fsp.writeFile(tmp, payload, 'utf8');
+      await fsp.rename(tmp, target);
+    } catch (e) {
+      console.error('RAW 参数写入失败:', e.message);
+    }
+  });
+  rawEditsSaveChain = job.catch(() => {});
+  return job;
+}
+
+function getRawEditsObject() {
+  const out = {};
+  for (const [base, val] of rawEditsMap.entries()) out[base] = val;
+  return out;
+}
+
+// ---------------------------------------------------------------- 远程删除申请持久化与过滤
+let deleteRequestsMap = new Map(); // rel (posix 相对路径) -> { requestedAt, by }
+let delReqSaveChain = Promise.resolve();
+let delReqVersion = 0;
+let foldersVersion = 0;
+let remoteFoldersCache = { fVer: -1, dVer: -1, folders: [] };
+
+function isValidRequestRel(rel) {
+  if (!ROOT || typeof rel !== 'string') return false;
+  const s = rel.trim();
+  if (!s || s !== rel || s.length > 1024 || s.includes('\\') || s.includes('\0') || s.startsWith('/')) return false;
+  if (s.split('/').some((seg) => !seg || seg === '.' || seg === '..')) return false;
+  const abs = resolveRel(s);
+  return !!(abs && abs !== ROOT);
+}
+
+function formatClientIp(req) {
+  const ip = (req && req.socket && req.socket.remoteAddress) || '';
+  return ip.replace(/^::ffff:/, '') || 'unknown';
+}
+
+async function loadDeleteRequests(rootDir = ROOT) {
+  deleteRequestsMap = new Map();
+  delReqVersion++;
+  if (!rootDir) return;
+  try {
+    const raw = await fsp.readFile(deleteReqFileFor(rootDir), 'utf8');
+    const data = JSON.parse(raw);
+    if (data.root && !sameRoot(path.resolve(data.root), path.resolve(rootDir))) return;
+    const list = Array.isArray(data.items) ? data.items : [];
+    const now = Date.now();
+    for (let i = 0; i < list.length; i++) {
+      const it = list[i];
+      const rel = typeof it === 'string' ? it : (it && typeof it.rel === 'string' ? it.rel : '');
+      if (!rel || rel.includes('\\') || rel.includes('\0') || rel.startsWith('/')) continue;
+      if (rel.split('/').some((seg) => !seg || seg === '.' || seg === '..')) continue;
+      const requestedAt = (it && typeof it.requestedAt === 'number' && Number.isFinite(it.requestedAt)) ? it.requestedAt : (now - i);
+      const by = (it && typeof it.by === 'string') ? it.by.slice(0, 64) : '';
+      deleteRequestsMap.set(rel, { requestedAt, by });
+    }
+    delReqVersion++;
+  } catch {}
+}
+
+function saveDeleteRequests(rootDir = ROOT) {
+  if (!rootDir) return Promise.resolve();
+  const target = deleteReqFileFor(rootDir);
+  const items = [...deleteRequestsMap.entries()]
+    .sort((a, b) => (b[1].requestedAt || 0) - (a[1].requestedAt || 0))
+    .map(([rel, meta]) => ({ rel, requestedAt: meta.requestedAt || 0, by: meta.by || '' }));
+  const payload = JSON.stringify({
+    version: 1,
+    root: rootDir,
+    updatedAt: Date.now(),
+    items,
+  }, null, 2);
+  const job = delReqSaveChain.then(async () => {
+    try {
+      await fsp.mkdir(CACHE_DIR, { recursive: true });
+      const tmp = target + '.tmp';
+      await fsp.writeFile(tmp, payload, 'utf8');
+      await fsp.rename(tmp, target);
+    } catch (e) {
+      console.error('删除申请写入失败:', e.message);
+    }
+  });
+  delReqSaveChain = job.catch(() => {});
+  return job;
+}
+
+function buildDeleteRequestsData() {
+  const fileList = [];
+  const exts = {};
+  const kinds = {};
+  const groupRels = new Map(); // base -> rel[]
+  const requestedAt = {};      // base -> latest requestedAt
+  const rels = [];
+  let bytes = 0;
+
+  if (deleteRequestsMap.size) {
+    for (const folder of state.folders) {
+      for (const entry of folder.fileList) {
+        const [rel, size] = entry;
+        const meta = deleteRequestsMap.get(rel);
+        if (!meta) continue;
+        fileList.push(entry);
+        rels.push(rel);
+        bytes += size;
+        const ext = extOf(rel);
+        const kind = kindOf(rel);
+        const ex = (exts[ext] ||= { n: 0, b: 0 });
+        ex.n++; ex.b += size;
+        const kd = (kinds[kind] ||= { n: 0, b: 0 });
+        kd.n++; kd.b += size;
+        const base = baseOfRel(rel);
+        let arr = groupRels.get(base);
+        if (!arr) { arr = []; groupRels.set(base, arr); }
+        arr.push(rel);
+        const ts = meta.requestedAt || 0;
+        if (!requestedAt[base] || ts > requestedAt[base]) requestedAt[base] = ts;
+      }
+    }
+  }
+
+  let cover = null;
+  let coverKind = null;
+  const matchedBases = [...groupRels.keys()].sort((a, b) => (requestedAt[b] || 0) - (requestedAt[a] || 0));
+  for (const b of matchedBases) {
+    const gRels = groupRels.get(b);
+    const picked =
+      gRels.find((r) => kindOf(r) === 'jpg') ||
+      gRels.find((r) => kindOf(r) === 'heif') ||
+      gRels.find((r) => kindOf(r) === 'raw') ||
+      gRels.find((r) => kindOf(r) === 'video');
+    if (picked) {
+      cover = picked;
+      coverKind = kindOf(picked);
+      break;
+    }
+  }
+
+  return {
+    count: groupRels.size,
+    files: fileList.length,
+    bytes,
+    exts,
+    kinds,
+    cover,
+    coverKind,
+    fileList,
+    rels,
+    requestedAt,
+  };
+}
+
+function getDeleteRequestsSummary() {
+  const d = buildDeleteRequestsData();
+  return {
+    count: d.count,
+    files: d.files,
+    bytes: d.bytes,
+    cover: d.cover,
+    coverKind: d.coverKind,
+  };
+}
+
+function pruneDeletedRequests(relSet) {
+  if (!deleteRequestsMap.size || !relSet || !relSet.size) return Promise.resolve();
+  let removed = 0;
+  for (const r of relSet) {
+    if (deleteRequestsMap.delete(r)) removed++;
+  }
+  if (removed) {
+    delReqVersion++;
+    logOp('删除申请', `随实际删除同步清理 (${removed} 个文件)`);
+    return saveDeleteRequests(ROOT);
+  }
+  return Promise.resolve();
+}
+
+/** 远端视图过滤掉已提交删除申请的文件，使远端不再显示这些照片 */
+function filterFolderForRemote(folder) {
+  if (!folder || !deleteRequestsMap.size) return folder;
+  const nextList = folder.fileList.filter(([r]) => !deleteRequestsMap.has(r));
+  if (nextList.length === folder.fileList.length) return folder;
+  if (!nextList.length) return null;
+
+  let files = 0;
+  let bytes = 0;
+  const exts = {};
+  const kinds = {};
+  let tMin = Infinity;
+  let tMax = 0;
+  const subMap = new Map();
+  const isRootLoose = folder.rel === '.';
+  for (const [r, size, mt] of nextList) {
+    const ext = extOf(r);
+    const kind = kindOf(r);
+    files++;
+    bytes += size;
+    const ex = (exts[ext] ||= { n: 0, b: 0 });
+    ex.n++; ex.b += size;
+    const kd = (kinds[kind] ||= { n: 0, b: 0 });
+    kd.n++; kd.b += size;
+    if (mt < tMin) tMin = mt;
+    if (mt > tMax) tMax = mt;
+    if (!isRootLoose) {
+      const dirRel = r.includes('/') ? r.slice(0, r.lastIndexOf('/')) : '';
+      if (dirRel && dirRel !== folder.rel) {
+        const sub = dirRel.slice(folder.rel.length + 1);
+        const a = subMap.get(sub) || { rel: sub, name: path.posix.basename(sub) || sub, bytes: 0, files: 0, kinds: {} };
+        a.bytes += size; a.files++;
+        const kk = (a.kinds[kind] ||= { n: 0, b: 0 }); kk.n++; kk.b += size;
+        subMap.set(sub, a);
+      }
+    }
+  }
+  if (tMin === Infinity) tMin = 0;
+  const subdirs = [...subMap.values()].sort((a, b) => a.rel.localeCompare(b.rel));
+  const firstOf = (pred) => nextList.find(([r]) => pred(r));
+  const coverEntry =
+    firstOf((r) => kindOf(r) === 'jpg' && !r.includes('/')) ||
+    firstOf((r) => kindOf(r) === 'jpg') ||
+    firstOf((r) => isImageKind(kindOf(r))) ||
+    firstOf((r) => kindOf(r) === 'video');
+
+  return {
+    ...folder,
+    files,
+    bytes,
+    exts,
+    kinds,
+    tMin,
+    tMax,
+    subdirs,
+    fileList: nextList,
+    cover: coverEntry ? coverEntry[0] : null,
+    coverKind: coverEntry ? kindOf(coverEntry[0]) : null,
+  };
+}
+
+function getVisibleFolders(isLocal) {
+  if (isLocal || !deleteRequestsMap.size) return state.folders;
+  if (remoteFoldersCache.fVer === foldersVersion && remoteFoldersCache.dVer === delReqVersion) {
+    return remoteFoldersCache.folders;
+  }
+  const filtered = [];
+  for (const f of state.folders) {
+    const vf = filterFolderForRemote(f);
+    if (vf) filtered.push(vf);
+  }
+  remoteFoldersCache = { fVer: foldersVersion, dVer: delReqVersion, folders: filtered };
+  return filtered;
 }
 
 function pruneDeletedFavorites(relSet) {
@@ -414,7 +832,7 @@ function readJsonBody(req) {
     let total = 0;
     req.on('data', (d) => {
       total += d.length;
-      if (total > 64 * 1024) { reject(new Error('body too large')); req.destroy(); return; }
+      if (total > 512 * 1024) { reject(new Error('body too large')); req.destroy(); return; }
       chunks.push(d);
     });
     req.on('end', () => {
@@ -515,9 +933,10 @@ function removeFilesFromState(relSet) {
   }
   if (changed) {
     state.folders = keptFolders;
+    foldersVersion++;
     saveCache(ROOT, state.folders, state.elapsedMs);
   }
-  return pruneDeletedFavorites(relSet);
+  return Promise.all([pruneDeletedFavorites(relSet), pruneDeletedRequests(relSet), pruneDeletedCovers(relSet)]);
 }
 
 // ---------------------------------------------------------------- 状态
@@ -534,9 +953,9 @@ const state = {
   error: null,
 };
 
-function totals() {
-  const t = { folders: state.folders.length, files: 0, bytes: 0, exts: {}, kinds: {} };
-  for (const f of state.folders) {
+function totals(foldersList = state.folders) {
+  const t = { folders: foldersList.length, files: 0, bytes: 0, exts: {}, kinds: {} };
+  for (const f of foldersList) {
     t.files += f.files;
     t.bytes += f.bytes;
     for (const [k, v] of Object.entries(f.exts)) {
@@ -824,6 +1243,9 @@ function resumePreviews() {
 // RAW 显影模块（macOS 原生 CIRAWFilter + Windows/兜底 LibRaw 16-bit 线性显影与机内 Tone Curve）
 const {
   makeRawDevPreview,
+  makeRawEditThumb,
+  hasRawEditThumb,
+  estimateRawWb,
   clearRawLinearCache,
   invalidateRawLinearFile,
 } = createRawDev({
@@ -1265,7 +1687,7 @@ async function trimPlayCache() {
   } catch {}
 }
 
-/** 缩略图缓存超限时，删最旧的（启动后、每次扫描后各跑一次） */
+/** 缩略图缓存超限时，删最旧的（优先保护体积很小的已调色缩略图 -rt.jpg，避免进网格重解 RAW） */
 async function trimPrevCache() {
   try {
     const names = await fsp.readdir(PREV_DIR);
@@ -1277,11 +1699,12 @@ async function trimPrevCache() {
       try {
         const s = await fsp.stat(full);
         total += s.size;
-        entries.push({ p: full, size: s.size, m: s.mtimeMs });
+        entries.push({ p: full, size: s.size, m: s.mtimeMs, pin: n.endsWith('-rt.jpg') });
       } catch {}
     }
     if (total <= PREV_CAP_BYTES) return;
-    entries.sort((a, b) => a.m - b.m);
+    // 普通预览与大图缓存先按最旧清理，已调色缩略图（~30KB/张）排到最后保护
+    entries.sort((a, b) => (a.pin - b.pin) || (a.m - b.m));
     let over = total - PREV_CAP_BYTES * 0.9;
     let removed = 0;
     for (const e of entries) {
@@ -1290,6 +1713,32 @@ async function trimPrevCache() {
     }
     console.log(`  缩略图缓存超限，已清理最旧的 ${removed} 个文件`);
   } catch {}
+}
+
+// 启动/切换目录后低优先级后台静默补齐缺失的已调色缩略图（如算法升级后老版本失效）
+let warmRawThumbSeq = 0;
+async function warmMissingRawEditThumbs() {
+  if (!ROOT || !rawEditsMap.size) return;
+  const seq = ++warmRawThumbSeq;
+  const list = [...rawEditsMap.values()].filter((e) => e && e.rel);
+  let built = 0;
+  for (const e of list) {
+    if (seq !== warmRawThumbSeq) return;
+    // 视频播放或前台有实时解码任务时主动让路，绝不抢占交互响应
+    while (previewPaused || activeChildren.size > 0) {
+      await new Promise((r) => setTimeout(r, 800));
+      if (seq !== warmRawThumbSeq) return;
+    }
+    const abs = resolveRel(e.rel);
+    if (!abs || kindOf(abs) !== 'raw') continue;
+    try {
+      if (await hasRawEditThumb(abs, e.rel, e, THUMB_MAX)) continue;
+      const res = await makeRawEditThumb(abs, e.rel, e.ev, e.sh, e.hl, e.temp, e.tint, THUMB_MAX, null, e.skin, e.whiten, e.rosy);
+      if (res && res.file) built++;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  if (built > 0) console.log(`  后台已静默预热 ${built} 张已调色 RAW 网格缩略图`);
 }
 
 // ---------------------------------------------------------------- 扫描
@@ -1451,6 +1900,7 @@ async function scanAll() {
         fresh.set(f.rel, f);
         displayMap.set(f.rel, f);
         state.folders = [...displayMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+        foldersVersion++;
         state.progress.bytes = state.folders.reduce((a, x) => a + x.bytes, 0);
       } catch (e) {
         if (seq !== scanSeq) return;
@@ -1463,6 +1913,7 @@ async function scanAll() {
   if (seq !== scanSeq) return;
   // 扫完了：只保留磁盘上确实存在的
   state.folders = [...fresh.values()].sort((a, b) => a.name.localeCompare(b.name));
+  foldersVersion++;
   state.status = 'ready';
   state.fromCache = false;
   state.finishedAt = Date.now();
@@ -1502,6 +1953,7 @@ async function loadCache(rootDir = ROOT) {
       if (data.version !== CACHE_VERSION || !sameRoot(path.resolve(data.root), rootDir)) continue;
       state.root = rootDir;
       state.folders = data.folders || [];
+      foldersVersion++;
       state.elapsedMs = data.elapsedMs || 0;
       state.status = 'ready';
       state.fromCache = true;
@@ -1534,13 +1986,18 @@ async function switchRoot(newPath) {
   state.elapsedMs = 0;
   state.progress = { done: 0, total: 0, current: '', bytes: 0 };
   state.folders = [];
+  foldersVersion++;
   state.errors = [];
   state.error = null;
 
   await loadFavorites(ROOT);
   await loadAlbumNames(ROOT);
+  await loadAlbumCovers(ROOT);
+  await loadDeleteRequests(ROOT);
+  await loadRawEdits(ROOT);
   const loaded = await loadCache(ROOT);
   setTimeout(scanAll, loaded ? 200 : 0);
+  setTimeout(() => { warmMissingRawEditThumbs().catch(() => {}); }, 4000);
   return { ok: true, root: ROOT, loaded };
 }
 
@@ -1633,6 +2090,58 @@ const PLACEHOLDER = (label) => Buffer.from(
   `<text x="160" y="168" font-size="20" fill="#5b6473" text-anchor="middle" font-family="sans-serif">${label}</text></svg>`
 );
 
+async function deleteRelFiles(rawRels) {
+  const rels = [...new Set((rawRels || []).filter((x) => typeof x === 'string' && x.trim()))];
+  if (!rels.length) return { ok: false, error: '未指定要删除的文件', deleted: [], missing: [] };
+  const targets = [];
+  const missing = [];
+  for (const r of rels) {
+    const abs = resolveRel(r);
+    if (!abs || abs === ROOT) return { ok: false, error: `非法路径：${r}`, deleted: [], missing: [] };
+    let st;
+    try { st = await fsp.stat(abs); } catch { missing.push(r); continue; }
+    if (!st.isFile()) return { ok: false, error: `只能删除文件：${r}`, deleted: [], missing: [] };
+    targets.push({ rel: r, abs, size: st.size });
+  }
+  if (!targets.length) return { ok: false, error: '文件已不存在', deleted: [], missing };
+  releaseFileHandles(targets.map((t) => t.abs));
+  let trashErr = null;
+  try {
+    await moveToTrash(targets.map((t) => t.abs));
+  } catch (e) {
+    trashErr = e;
+  }
+  // 核实磁盘上哪些文件确实已移入回收站（即使批量删除部分失败，也要把已删项同步清理出状态）
+  const gone = [];
+  const stillThere = [];
+  for (const t of targets) {
+    let exists = true;
+    try { await fsp.access(t.abs); } catch { exists = false; }
+    if (exists) stillThere.push(t);
+    else gone.push(t);
+  }
+  if (gone.length) {
+    const deletedBytes = gone.reduce((a, t) => a + (t.size || 0), 0);
+    logOp('删除', `已移入回收站 (${gone.length} 个, ${fmtLogBytes(deletedBytes)}): ${gone.map((t) => t.rel).join(', ')}`);
+    await removeFilesFromState(new Set(gone.map((t) => t.rel)));
+    for (const t of gone) {
+      for (const k of exifCache.keys()) if (k.startsWith(t.abs + '|')) exifCache.delete(k);
+      for (const k of rawBigCache.keys()) if (k.startsWith(t.abs + '|')) {
+        rawBigCacheBytes -= rawBigCache.get(k).length;
+        rawBigCache.delete(k);
+      }
+      invalidateRawLinearFile(t.abs);
+      sharpnessSvc.invalidateFile(t.abs);
+    }
+  }
+  if (stillThere.length || trashErr) {
+    const errMsg = String((trashErr && trashErr.message) || trashErr || '部分文件未能移入回收站');
+    logOp('删除失败', `${(stillThere.length ? stillThere : targets).map((t) => t.rel).join(', ')} -> ${errMsg}`, true);
+    return { ok: false, error: errMsg, deleted: gone.map((t) => t.rel), failed: stillThere.map((t) => t.rel), missing };
+  }
+  return { ok: true, deleted: gone.map((t) => t.rel), failed: [], missing };
+}
+
 // ---------------------------------------------------------------- 路由
 async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -1669,23 +2178,31 @@ async function handle(req, res) {
 
   // 扫描状态（前端轮询）
   if (p === '/api/state') {
-    const t = totals();
+    const isLocal = isLocalRequest(req);
+    const visFolders = getVisibleFolders(isLocal);
+    const t = totals(visFolders);
+    const favExclude = (!isLocal && deleteRequestsMap.size) ? deleteRequestsMap : null;
     return sendJson(res, {
       root: ROOT, status: state.status, fromCache: state.fromCache,
       error: state.error,
       platform: process.platform,
-      isLocal: isLocalRequest(req),
+      isLocal,
       recent: recentRoots,
       paused: previewPaused,
       urls: lanUrls(),
       startedAt: state.startedAt, finishedAt: state.finishedAt, elapsedMs: state.elapsedMs,
       progress: state.progress, totals: t, errors: state.errors,
-      favorites: getFavoritesSummary(),
-      folders: state.folders.map((f) => ({
-        name: f.name, alias: albumNamesMap.get(f.rel) || '', rel: f.rel, bytes: f.bytes, files: f.files,
-        exts: f.exts, kinds: f.kinds, subdirs: f.subdirs,
-        tMin: f.tMin, tMax: f.tMax, cover: f.cover, coverKind: f.coverKind, exif: f.exif,
-      })),
+      favorites: getFavoritesSummary(favExclude),
+      rawEdits: getRawEditsObject(),
+      deleteRequests: isLocal ? getDeleteRequestsSummary() : { count: 0, files: 0, bytes: 0 },
+      folders: visFolders.map((f) => {
+        const cov = resolveEffectiveCover(f);
+        return {
+          name: f.name, alias: albumNamesMap.get(f.rel) || '', rel: f.rel, bytes: f.bytes, files: f.files,
+          exts: f.exts, kinds: f.kinds, subdirs: f.subdirs,
+          tMin: f.tMin, tMax: f.tMax, cover: cov.cover, coverKind: cov.coverKind, customCover: cov.customCover, exif: f.exif,
+        };
+      }),
     }, req);
   }
 
@@ -1740,12 +2257,53 @@ async function handle(req, res) {
   }
 
   if (p === '/api/folder') {
-    const f = state.folders.find((x) => x.rel === rel);
+    const isLocal = isLocalRequest(req);
+    const rawFolder = state.folders.find((x) => x.rel === rel);
+    const f = rawFolder ? (isLocal ? rawFolder : filterFolderForRemote(rawFolder)) : null;
     if (!f) return sendJson(res, { error: 'not found' }, req);
+    const cov = resolveEffectiveCover(f);
     return sendJson(res, {
       name: f.name, alias: albumNamesMap.get(f.rel) || '', rel: f.rel, bytes: f.bytes, files: f.files, exts: f.exts,
-      kinds: f.kinds, subdirs: f.subdirs, exif: f.exif, fileList: f.fileList,
+      kinds: f.kinds, subdirs: f.subdirs, cover: cov.cover, coverKind: cov.coverKind, customCover: cov.customCover,
+      exif: f.exif, fileList: f.fileList,
     }, req);
+  }
+
+  // 设置 / 清除相册自定义封面（持久化到 cache/covers-<hash>.json）
+  if (p === '/api/folder/cover' && req.method === 'POST') {
+    if (!ROOT) return sendJson(res, { ok: false, error: '未设置照片库目录' }, req);
+    try {
+      const body = await readJsonBody(req);
+      const targetRel = typeof body.rel === 'string' ? body.rel : '';
+      if (!isValidFolderRel(targetRel)) return sendJson(res, { ok: false, error: '非法文件夹标识' }, req);
+      const coverRel = typeof body.cover === 'string' ? body.cover.trim() : '';
+      const rawFolder = state.folders.find((x) => x.rel === targetRel);
+      if (!coverRel) {
+        albumCoversMap.delete(targetRel);
+        await saveAlbumCovers(ROOT);
+        const isLocal = isLocalRequest(req);
+        const effFolder = rawFolder ? (isLocal ? rawFolder : filterFolderForRemote(rawFolder)) : null;
+        const cov = resolveEffectiveCover(effFolder);
+        logOp('封面', `${targetRel} -> (恢复默认)`);
+        return sendJson(res, { ok: true, rel: targetRel, cover: cov.cover, coverKind: cov.coverKind, customCover: '' }, req);
+      }
+      if (!isCoverFileInFolder(targetRel, coverRel)) return sendJson(res, { ok: false, error: '非法封面文件路径' }, req);
+      const kind = kindOf(coverRel);
+      if (!isImageKind(kind) && kind !== 'video') return sendJson(res, { ok: false, error: '该文件类型不可设为封面' }, req);
+      const inFolder = rawFolder && Array.isArray(rawFolder.fileList) && rawFolder.fileList.some(([r]) => r === coverRel);
+      if (!inFolder) {
+        const abs = resolveRel(coverRel);
+        let isFile = false;
+        try { isFile = !!(abs && (await fsp.stat(abs)).isFile()); } catch {}
+        if (!isFile) return sendJson(res, { ok: false, error: '封面文件不存在' }, req);
+      }
+      albumCoversMap.set(targetRel, coverRel);
+      await saveAlbumCovers(ROOT);
+      logOp('封面', `${targetRel} -> ${coverRel}`);
+      return sendJson(res, { ok: true, rel: targetRel, cover: coverRel, coverKind: kind, customCover: coverRel }, req);
+    } catch (e) {
+      return sendJson(res, { ok: false, error: String((e && e.message) || e) }, req);
+    }
   }
 
   // 设置 / 清除相册自定义名称（不影响磁盘上的文件夹原名，持久化到 cache/albums-<hash>.json）
@@ -1775,7 +2333,9 @@ async function handle(req, res) {
 
   // 收藏相册虚拟文件夹
   if (p === '/api/favorites' && req.method === 'GET') {
-    const d = buildFavoritesData();
+    const isLocal = isLocalRequest(req);
+    const favExclude = (!isLocal && deleteRequestsMap.size) ? deleteRequestsMap : null;
+    const d = buildFavoritesData(favExclude);
     return sendJson(res, {
       name: '收藏相册',
       rel: '__favorites__',
@@ -1887,7 +2447,7 @@ async function handle(req, res) {
     }
   }
 
-  // RAW 曝光/暗部/高光预览（按需解码，支持 ?ev=-4..4&sh=0..1&hl=0..1，macOS 优先 CIRAWFilter，兜底 dcraw_emu）
+  // RAW 曝光/暗部/高光/色温色调预览（按需解码，macOS 优先 CIRAWFilter，兜底 dcraw_emu）
   if (p === '/api/rawdev') {
     const abs = resolveRel(rel);
     if (!abs) return send(res, 400, 'bad path');
@@ -1895,6 +2455,11 @@ async function handle(req, res) {
     const ev = Number(url.searchParams.get('ev') || 0);
     const sh = Number(url.searchParams.get('sh') || 0);
     const hl = Number(url.searchParams.get('hl') || 0);
+    const wbTemp = Number(url.searchParams.get('wt') || 0);
+    const wbTint = Number(url.searchParams.get('wn') || 0);
+    const skin = Number(url.searchParams.get('sk') || 0);
+    const whiten = Number(url.searchParams.get('sw') || 0);
+    const rosy = Number(url.searchParams.get('sr') || 0);
     const clip = url.searchParams.get('clip') === '1';
     const noisePct = url.searchParams.has('np') ? Number(url.searchParams.get('np')) : 0.3;
     const maxParam = url.searchParams.get('max');
@@ -1902,13 +2467,103 @@ async function handle(req, res) {
     const ac = new AbortController();
     res.on('close', () => { if (!res.writableEnded) ac.abort(); });
     try {
-      const r = await makeRawDevPreview(abs, rel, ev, sh, hl, clip, maxPx, ac.signal, noisePct);
+      const r = await makeRawDevPreview(abs, rel, ev, sh, hl, clip, maxPx, ac.signal, noisePct, wbTemp, wbTint, skin, whiten, rosy);
       if (ac.signal.aborted) return;
       if (!r) return send(res, 422, 'raw develop failed');
       return serveFile(req, res, r.file, { immutable: false });
     } catch {
       if (ac.signal.aborted) return;
       return send(res, 422, 'raw develop failed');
+    }
+  }
+
+  // RAW 自动白平衡 / 吸管灰点校准（支持 ?rel=... 或 ?rel=...&fx=0..1&fy=0..1）
+  if (p === '/api/rawwb') {
+    const abs = resolveRel(rel);
+    if (!abs) return send(res, 400, 'bad path');
+    if (kindOf(abs) !== 'raw') return send(res, 400, 'not a raw file');
+    const fx = url.searchParams.has('fx') ? Number(url.searchParams.get('fx')) : null;
+    const fy = url.searchParams.has('fy') ? Number(url.searchParams.get('fy')) : null;
+    const ac = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+    try {
+      const wb = await estimateRawWb(abs, fx, fy, ac.signal);
+      if (ac.signal.aborted) return;
+      if (!wb) return sendJson(res, { ok: false, error: '白平衡估算失败' }, req);
+      return sendJson(res, { ok: true, ...wb }, req);
+    } catch {
+      if (ac.signal.aborted) return;
+      return sendJson(res, { ok: false, error: '白平衡估算失败' }, req);
+    }
+  }
+
+  // 保存 / 清除单张照片的 RAW 调整参数，并零开销从已渲染缓存同步生成 640px 网格缩略图
+  if (p === '/api/rawedits/set' && req.method === 'POST') {
+    if (!ROOT) return sendJson(res, { ok: false, error: '未设置照片库目录' }, req);
+    try {
+      const body = await readJsonBody(req);
+      const rawRel = typeof body.rel === 'string' ? body.rel.trim() : '';
+      const rawBase = typeof body.base === 'string' ? body.base.trim() : (rawRel ? baseOfRel(rawRel) : '');
+      if (!isValidFavBase(rawBase)) return sendJson(res, { ok: false, error: '非法照片标识' }, req);
+      const norm = normalizeRawEditEntry({
+        rel: rawRel,
+        ev: body.ev,
+        sh: body.sh,
+        hl: body.hl,
+        temp: body.temp,
+        tint: body.tint,
+        skin: body.skin,
+        whiten: body.whiten,
+        rosy: body.rosy,
+        updatedAt: Date.now(),
+      });
+      if (!norm) {
+        rawEditsMap.delete(rawBase);
+        await saveRawEdits(ROOT);
+        return sendJson(res, { ok: true, base: rawBase, edit: null }, req);
+      }
+      if (norm.rel && !isValidRequestRel(norm.rel)) norm.rel = '';
+      rawEditsMap.set(rawBase, norm);
+      await saveRawEdits(ROOT);
+      let thumbReady = false;
+      if (norm.rel) {
+        const abs = resolveRel(norm.rel);
+        if (abs && kindOf(abs) === 'raw') {
+          try {
+            const tr = await makeRawEditThumb(abs, norm.rel, norm.ev, norm.sh, norm.hl, norm.temp, norm.tint, THUMB_MAX, null, norm.skin, norm.whiten, norm.rosy);
+            thumbReady = !!(tr && tr.file);
+          } catch {}
+        }
+      }
+      return sendJson(res, { ok: true, base: rawBase, edit: norm, thumbReady }, req);
+    } catch (e) {
+      return sendJson(res, { ok: false, error: String((e && e.message) || e) }, req);
+    }
+  }
+
+  // 已调色 RAW 的网格缩略图（640px，优先从已落盘的 rawdev_v24 直接缩放，内容寻址永久缓存）
+  if (p === '/api/rawthumb') {
+    const abs = resolveRel(rel);
+    if (!abs) return send(res, 400, 'bad path');
+    if (kindOf(abs) !== 'raw') return send(res, 400, 'not a raw file');
+    const ev = Number(url.searchParams.get('ev') || 0);
+    const sh = Number(url.searchParams.get('sh') || 0);
+    const hl = Number(url.searchParams.get('hl') || 0);
+    const wbTemp = Number(url.searchParams.get('wt') || 0);
+    const wbTint = Number(url.searchParams.get('wn') || 0);
+    const skin = Number(url.searchParams.get('sk') || 0);
+    const whiten = Number(url.searchParams.get('sw') || 0);
+    const rosy = Number(url.searchParams.get('sr') || 0);
+    const ac = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+    try {
+      const r = await makeRawEditThumb(abs, rel, ev, sh, hl, wbTemp, wbTint, THUMB_MAX, ac.signal, skin, whiten, rosy);
+      if (ac.signal.aborted) return;
+      if (!r) return send(res, 422, 'raw thumb failed');
+      return serveFile(req, res, r.file, { immutable: true });
+    } catch {
+      if (ac.signal.aborted) return;
+      return send(res, 422, 'raw thumb failed');
     }
   }
 
@@ -1960,56 +2615,154 @@ async function handle(req, res) {
     try {
       const body = await readJsonBody(req);
       const rawRels = Array.isArray(body.rels) ? body.rels : (body.rel ? [body.rel] : []);
-      const rels = [...new Set(rawRels.filter((x) => typeof x === 'string' && x.trim()))];
-      if (!rels.length) return sendJson(res, { ok: false, error: '未指定要删除的文件' }, req);
-      const targets = [];
-      for (const r of rels) {
-        const abs = resolveRel(r);
-        if (!abs || abs === ROOT) return sendJson(res, { ok: false, error: `非法路径：${r}` }, req);
-        let st;
-        try { st = await fsp.stat(abs); } catch { continue; }
-        if (!st.isFile()) return sendJson(res, { ok: false, error: `只能删除文件：${r}` }, req);
-        targets.push({ rel: r, abs, size: st.size });
-      }
-      if (!targets.length) return sendJson(res, { ok: false, error: '文件已不存在' }, req);
-      releaseFileHandles(targets.map((t) => t.abs));
-      let trashErr = null;
-      try {
-        await moveToTrash(targets.map((t) => t.abs));
-      } catch (e) {
-        trashErr = e;
-      }
-      // 核实磁盘上哪些文件确实已移入回收站（即使批量删除部分失败，也要把已删项同步清理出状态）
-      const gone = [];
-      const stillThere = [];
-      for (const t of targets) {
-        let exists = true;
-        try { await fsp.access(t.abs); } catch { exists = false; }
-        if (exists) stillThere.push(t);
-        else gone.push(t);
-      }
-      if (gone.length) {
-        const deletedBytes = gone.reduce((a, t) => a + (t.size || 0), 0);
-        logOp('删除', `已移入回收站 (${gone.length} 个, ${fmtLogBytes(deletedBytes)}): ${gone.map((t) => t.rel).join(', ')}`);
-        await removeFilesFromState(new Set(gone.map((t) => t.rel)));
-        for (const t of gone) {
-          for (const k of exifCache.keys()) if (k.startsWith(t.abs + '|')) exifCache.delete(k);
-          for (const k of rawBigCache.keys()) if (k.startsWith(t.abs + '|')) {
-            rawBigCacheBytes -= rawBigCache.get(k).length;
-            rawBigCache.delete(k);
-          }
-          invalidateRawLinearFile(t.abs);
-          sharpnessSvc.invalidateFile(t.abs);
-        }
-      }
-      if (stillThere.length || trashErr) {
-        const errMsg = String((trashErr && trashErr.message) || trashErr || '部分文件未能移入回收站');
-        logOp('删除失败', `${(stillThere.length ? stillThere : targets).map((t) => t.rel).join(', ')} -> ${errMsg}`, true);
-        return sendJson(res, { ok: false, error: errMsg, deleted: gone.map((t) => t.rel) }, req);
-      }
-      return sendJson(res, { ok: true, deleted: gone.map((t) => t.rel) }, req);
+      const result = await deleteRelFiles(rawRels);
+      return sendJson(res, { ...result, deleteRequests: getDeleteRequestsSummary() }, req);
     } catch (e) {
       logOp('删除失败', String((e && e.message) || e), true);
+      return sendJson(res, { ok: false, error: String((e && e.message) || e) }, req);
+    }
+  }
+
+  // 远程删除申请摘要（轻量轮询，供本机实时显示“删除申请”按钮）
+  if (p === '/api/delete-requests/summary' && req.method === 'GET') {
+    const isLocal = isLocalRequest(req);
+    return sendJson(res, {
+      ok: true,
+      deleteRequests: isLocal ? getDeleteRequestsSummary() : { count: 0, files: 0, bytes: 0 },
+    }, req);
+  }
+
+  // 删除申请虚拟相册（仅本机查看待审核的远程删除申请）
+  if (p === '/api/delete-requests' && req.method === 'GET') {
+    if (!isLocalRequest(req)) {
+      return sendJson(res, { ok: false, error: '仅本机可查看删除申请' }, req);
+    }
+    const d = buildDeleteRequestsData();
+    return sendJson(res, {
+      name: '删除申请',
+      rel: '__delete_requests__',
+      isDeleteRequests: true,
+      count: d.count,
+      files: d.files,
+      bytes: d.bytes,
+      exts: d.exts,
+      kinds: d.kinds,
+      subdirs: [],
+      cover: d.cover,
+      coverKind: d.coverKind,
+      fileList: d.fileList,
+      requestedAt: d.requestedAt,
+    }, req);
+  }
+
+  // 提交删除申请（局域网远端浏览时调用；提交后远端不再显示这些文件）
+  if (p === '/api/delete-requests/add' && req.method === 'POST') {
+    if (!ROOT) return sendJson(res, { ok: false, error: '未设置照片库目录' }, req);
+    try {
+      const body = await readJsonBody(req);
+      const rawRels = Array.isArray(body.rels) ? body.rels : (body.rel ? [body.rel] : []);
+      const rels = [...new Set(rawRels.filter((x) => typeof x === 'string' && x.trim()))];
+      if (!rels.length) return sendJson(res, { ok: false, error: '未指定要申请删除的文件' }, req);
+      const now = Date.now();
+      const by = formatClientIp(req);
+      const added = [];
+      for (const r of rels) {
+        if (!isValidRequestRel(r)) return sendJson(res, { ok: false, error: `非法路径：${r}` }, req);
+        const abs = resolveRel(r);
+        let st;
+        try { st = await fsp.stat(abs); } catch { continue; }
+        if (!st.isFile()) return sendJson(res, { ok: false, error: `只能申请删除文件：${r}` }, req);
+        deleteRequestsMap.set(r, { requestedAt: now, by });
+        added.push(r);
+      }
+      if (!added.length) return sendJson(res, { ok: false, error: '文件已不存在' }, req);
+      delReqVersion++;
+      await saveDeleteRequests(ROOT);
+      logOp('删除申请', `来自 ${by} (+${added.length} 个): ${added.join(', ')}`);
+      return sendJson(res, {
+        ok: true,
+        added,
+        deleteRequests: isLocalRequest(req) ? getDeleteRequestsSummary() : { count: 0, files: 0, bytes: 0 },
+      }, req);
+    } catch (e) {
+      logOp('删除申请失败', String((e && e.message) || e), true);
+      return sendJson(res, { ok: false, error: String((e && e.message) || e) }, req);
+    }
+  }
+
+  // 本机一键批准删除申请（将全部或指定申请文件移入回收站）
+  if (p === '/api/delete-requests/approve' && req.method === 'POST') {
+    if (!isLocalRequest(req)) {
+      return sendJson(res, { ok: false, error: '仅本机可执行删除申请' }, req);
+    }
+    try {
+      const body = await readJsonBody(req);
+      const isAll = !!body.all;
+      const targetRels = isAll
+        ? buildDeleteRequestsData().rels
+        : [...new Set((Array.isArray(body.rels) ? body.rels : (body.rel ? [body.rel] : [])).filter((x) => typeof x === 'string' && x.trim()))];
+      if (!targetRels.length) {
+        if (isAll && deleteRequestsMap.size) {
+          deleteRequestsMap.clear();
+          delReqVersion++;
+          await saveDeleteRequests(ROOT);
+        }
+        return sendJson(res, { ok: true, deleted: [], failed: [], deleteRequests: getDeleteRequestsSummary() }, req);
+      }
+      const result = await deleteRelFiles(targetRels);
+      // 同步清理磁盘上已不存在的残留申请记录
+      let staleCleaned = 0;
+      if (result.missing && result.missing.length) {
+        for (const r of result.missing) {
+          if (deleteRequestsMap.delete(r)) staleCleaned++;
+        }
+      }
+      if (isAll && result.ok && deleteRequestsMap.size) {
+        // 全部删除成功时顺便清理掉已经不在索引里的历史幽灵项
+        const aliveInIndex = new Set(buildDeleteRequestsData().rels);
+        for (const r of [...deleteRequestsMap.keys()]) {
+          if (!aliveInIndex.has(r)) {
+            deleteRequestsMap.delete(r);
+            staleCleaned++;
+          }
+        }
+      }
+      if (staleCleaned) {
+        delReqVersion++;
+        await saveDeleteRequests(ROOT);
+      }
+      return sendJson(res, { ...result, deleteRequests: getDeleteRequestsSummary() }, req);
+    } catch (e) {
+      logOp('批准删除申请失败', String((e && e.message) || e), true);
+      return sendJson(res, { ok: false, error: String((e && e.message) || e) }, req);
+    }
+  }
+
+  // 本机驳回 / 撤回删除申请（保留照片，远程将重新可见）
+  if (p === '/api/delete-requests/reject' && req.method === 'POST') {
+    if (!isLocalRequest(req)) {
+      return sendJson(res, { ok: false, error: '仅本机可处理删除申请' }, req);
+    }
+    try {
+      const body = await readJsonBody(req);
+      const isAll = !!body.all;
+      const removed = [];
+      if (isAll) {
+        for (const r of deleteRequestsMap.keys()) removed.push(r);
+        deleteRequestsMap.clear();
+      } else {
+        const rawRels = Array.isArray(body.rels) ? body.rels : (body.rel ? [body.rel] : []);
+        for (const r of rawRels) {
+          if (typeof r === 'string' && deleteRequestsMap.delete(r)) removed.push(r);
+        }
+      }
+      if (removed.length) {
+        delReqVersion++;
+        await saveDeleteRequests(ROOT);
+        logOp('驳回删除申请', `已保留 (${removed.length} 个): ${removed.slice(0, 10).join(', ')}${removed.length > 10 ? ' …' : ''}`);
+      }
+      return sendJson(res, { ok: true, removed, deleteRequests: getDeleteRequestsSummary() }, req);
+    } catch (e) {
       return sendJson(res, { ok: false, error: String((e && e.message) || e) }, req);
     }
   }
@@ -2065,6 +2818,9 @@ async function handle(req, res) {
   try { await fsp.mkdir(CACHE_DIR, { recursive: true }); } catch {}
   await loadFavorites(ROOT);
   await loadAlbumNames(ROOT);
+  await loadAlbumCovers(ROOT);
+  await loadDeleteRequests(ROOT);
+  await loadRawEdits(ROOT);
   const loaded = await loadCache(ROOT);
 
   const server = http.createServer((req, res) => {
@@ -2101,6 +2857,7 @@ async function handle(req, res) {
     console.log('  按 Ctrl+C 停止\n');
     if (ROOT) setTimeout(scanAll, loaded ? 400 : 0);
     setTimeout(trimPrevCache, 3000);
+    if (ROOT) setTimeout(() => { warmMissingRawEditThumbs().catch(() => {}); }, 4500);
     // 预热 ffmpeg 与 Windows 原生回收站二进制：避免第一次用时卡顿
     try { spawn(FFMPEG, ['-version'], { stdio: 'ignore', windowsHide: true }).unref(); } catch {}
     if (IS_WIN) ensureWinTrashBin().catch(() => {});

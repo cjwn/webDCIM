@@ -31,6 +31,11 @@
           <span>收藏相册</span>
           <span class="cnt mono" id="hdrFavCount">0</span>
         </button>
+        <button type="button" class="hdr-delreq" id="btnDelReqAlbum" style="display:none" title="查看远程提交的删除申请">
+          <span class="ico" aria-hidden="true">🗑</span>
+          <span>删除申请</span>
+          <span class="cnt mono" id="hdrDelReqCount">0</span>
+        </button>
       </div>
       <div class="stats">
         <div class="stat"><b class="mono" id="tFolders">–</b><span>文件夹</span></div>
@@ -74,7 +79,9 @@
       <button id="btnBack">← 返回总览</button>
       <h2 id="dTitle"></h2>
       <input type="text" id="dAlias" class="dalias" maxlength="80" placeholder="添加相册名称…" title="给相册起个自定义名称（不影响文件夹原名，回车或失焦自动保存）" autocomplete="off" spellcheck="false">
-      <span style="margin-left:auto;display:flex;gap:8px">
+      <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
+        <button id="btnRejectAllDelReq" style="display:none" title="取消全部删除申请，照片将重新对远程可见">↩ 全部保留</button>
+        <button id="btnApproveAllDelReq" class="btn-danger" style="display:none" title="将所有申请删除的文件一键移入回收站">🗑 一键删除全部</button>
         <button id="btnOpenFolder">📂 在资源管理器中打开</button>
       </span>
     </div>
@@ -113,6 +120,7 @@
       <button id="lbFill" style="display:none" title="填充 = 裁切铺满（无黑边）／完整 = 保留整张图">填充</button>
       <button id="lbFull" title="图片全屏（Esc 退出）">⛶ 全屏</button>
     </div>
+    <button type="button" id="lbSetCover" class="stage-cover" style="display:none" title="将当前照片设为相册封面">设为封面</button>
     <div class="canvas" id="lbCanvas"></div>
     <div class="lgspin" id="lbSpin"></div>
     <button class="nav prev" id="lbPrev">‹</button>
@@ -128,6 +136,7 @@
       <a id="lbDownloadRaw" download style="display:none"><button>⬇ 下载 RAW</button></a>
       <button id="lbForceFull" style="display:none" title="只这张看原图，不影响后面的浏览速度">🔍 本张看原图</button>
       <button id="lbDelete" class="btn-danger" style="display:none" title="移入系统废纸篓（可恢复）">🗑 删除</button>
+      <button id="lbCancelDelReq" style="display:none" title="取消此照片的删除申请，保留原文件并恢复远程可见">↩ 保留</button>
     </div>
     <div class="seg" id="qualitySeg" style="margin-top:14px">
       <button data-q="preview">高清预览 2048</button>
@@ -193,6 +202,81 @@
           <button id="btnHlPlus" title="增加 10%（最高 200%，强之后可继续叠加）">+</button>
         </div>
       </div>
+      <div class="raw-head">
+        <span>RAW 色温</span>
+        <span class="raw-wb-acts">
+          <button class="raw-mini" id="btnWbAuto" title="基于 16-bit 线性 RAW 自动估算并校正白平衡（色温 + 色调）">自动</button>
+          <button class="raw-mini" id="btnWbPick" title="吸管取样：点击画面中的中性白/灰区域一键校白（Esc 取消）">💧吸管</button>
+          <button class="raw-mini" id="btnWbLast" title="暂无上次白平衡记录（先使用吸管、自动或手动调整色温/色调）" disabled>上次</button>
+          <span class="rv" id="rawTempVal">0</span>
+        </span>
+      </div>
+      <div class="raw-row">
+        <div class="seg raw-wb-seg" id="rawTempSeg">
+          <button data-wt="-35">冷</button>
+          <button data-wt="-15">偏冷</button>
+          <button data-wt="0" class="active">原图</button>
+          <button data-wt="15">偏暖</button>
+          <button data-wt="35">暖</button>
+        </div>
+        <div class="raw-step">
+          <button id="btnTempMinus" title="更冷 -5（最低 -100）">−</button>
+          <button id="btnTempPlus" title="更暖 +5（最高 +100）">+</button>
+        </div>
+      </div>
+      <div class="raw-head"><span>RAW 色调</span><span class="rv" id="rawTintVal">0</span></div>
+      <div class="raw-row">
+        <div class="seg raw-wb-seg" id="rawTintSeg">
+          <button data-wn="-30">绿</button>
+          <button data-wn="-12">偏绿</button>
+          <button data-wn="0" class="active">原图</button>
+          <button data-wn="12">偏紫</button>
+          <button data-wn="30">紫</button>
+        </div>
+        <div class="raw-step">
+          <button id="btnTintMinus" title="偏绿 -5（最低 -100）">−</button>
+          <button id="btnTintPlus" title="偏品红 +5（最高 +100）">+</button>
+        </div>
+      </div>
+      <div class="raw-head"><span>RAW 肤色提亮</span><span class="rv" id="rawSkinVal">0%</span></div>
+      <div class="raw-row">
+        <div class="seg" id="rawSkinSeg">
+          <button data-sk="0" class="active">关</button>
+          <button data-sk="0.35">轻</button>
+          <button data-sk="0.65">中</button>
+          <button data-sk="1">强</button>
+        </div>
+        <div class="raw-step">
+          <button id="btnSkinMinus" title="减少 10%（最低 0%）">−</button>
+          <button id="btnSkinPlus" title="增加 10%（最高 200%，基于人脸活体采样定向提亮肤色）">+</button>
+        </div>
+      </div>
+      <div class="raw-head"><span>RAW 肤色美白</span><span class="rv" id="rawWhiteVal">0%</span></div>
+      <div class="raw-row">
+        <div class="seg" id="rawWhiteSeg">
+          <button data-sw="0" class="active">关</button>
+          <button data-sw="0.35">轻</button>
+          <button data-sw="0.65">中</button>
+          <button data-sw="1">强</button>
+        </div>
+        <div class="raw-step">
+          <button id="btnWhiteMinus" title="减少 10%（最低 0%）">−</button>
+          <button id="btnWhitePlus" title="增加 10%（最高 200%，自动测算人脸偏黄程度定向去黄美白）">+</button>
+        </div>
+      </div>
+      <div class="raw-head"><span>RAW 肤色粉嫩</span><span class="rv" id="rawRosyVal">0%</span></div>
+      <div class="raw-row">
+        <div class="seg" id="rawRosySeg">
+          <button data-sr="0" class="active">关</button>
+          <button data-sr="0.35">轻</button>
+          <button data-sr="0.65">中</button>
+          <button data-sr="1">强</button>
+        </div>
+        <div class="raw-step">
+          <button id="btnRosyMinus" title="减少 10%（最低 0%）">−</button>
+          <button id="btnRosyPlus" title="增加 10%（最高 200%，佳能式中高亮蜜桃粉润，阴影克制不发紫）">+</button>
+        </div>
+      </div>
       <div class="seg raw-clip-seg" id="rawClipSeg" style="margin-top:8px">
         <button id="btnRawClip" style="flex:1" title="基于 16-bit RAW 物理传感器标出：红=高光死白 · 正蓝=硬件死黑 · 浅蓝=跌进噪底，快捷键 G">溢出检查 [G]</button>
         <label class="raw-noise-box" id="rawNoiseBox" title="输入浅蓝噪底阈值（0~5%，支持小数如 0.05 / 0.1，0=关；回车或失焦生效，滚轮/上下键微调 0.05%）">
@@ -201,10 +285,21 @@
           <span>%</span>
         </label>
       </div>
-      <button id="btnApplyLastRaw" style="display:none;width:100%;margin-top:6px;padding:5px 8px;font-size:12px;color:var(--accent);border-color:rgba(77,159,255,.4)" title="把上次调好的曝光/暗部/高光参数应用到当前这张照片"></button>
+      <div class="raw-edit-bar" id="rawCopyBar">
+        <button id="btnRawCopy" title="提取当前照片的 RAW 修改参数（快捷键 C）">📋 提取 [C]</button>
+        <button id="btnRawPaste" title="将已提取的 RAW 参数应用到当前照片（快捷键 V）">📥 应用 [V]</button>
+      </div>
+      <div class="raw-copied-hint" id="rawCopiedHint" style="display:none"></div>
+      <div class="raw-edit-bar" id="rawEditBar" style="display:none">
+        <button id="btnRawCompare" title="临时切换查看未调色的原图（保留已记住的参数）">👁 对比原图</button>
+        <button id="btnRawUndo" title="回到上一步修改" disabled>↶ 撤销</button>
+        <button id="btnRawReset" title="将曝光/暗部/高光/色温/色调/肤色全部归零并清除已记住的调整值">↺ 重置原图</button>
+      </div>
+      <button id="btnApplyLastRaw" style="display:none;width:100%;margin-top:6px;padding:5px 8px;font-size:12px;color:var(--accent);border-color:rgba(77,159,255,.4)" title="把上次调好的曝光/暗部/高光/色温/色调/肤色参数应用到当前这张照片"></button>
     </div>
     <div style="margin-top:18px;color:var(--fg3);font-size:11.5px;line-height:1.9">
-      ← → 切图 ・ F 全屏 ・ D 收藏 ・ 退格 删除 ・ 空格 提亮 ・ G 溢出 ・ P 峰值<br>
+      ← → 切图 ・ F 全屏 ・ D 收藏 ・ 退格 删除<br>
+      C 提取参数 ・ V 应用参数 ・ 空格 提亮 ・ G 溢出 ・ P 峰值<br>
       单击 放大/缩小 ・ 双击 关闭 ・ 滚轮/双指缩放<br>
       Esc 关闭　　后退键 返回网格
     </div>

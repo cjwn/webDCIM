@@ -5,6 +5,14 @@
 
 // ---------------------------------------------------------------- 大图
 $('#grid').addEventListener('click', (e) => {
+  const coverBtn = e.target.closest('.cover-btn');
+  if (coverBtn) {
+    e.stopPropagation();
+    const card = coverBtn.closest('.card');
+    const g = card && (window._shownGroups || [])[+card.dataset.i];
+    if (g) setCurrentFolderCover(g);
+    return;
+  }
   const card = e.target.closest('.card'); if (!card) return;
   const g = (window._shownGroups || [])[+card.dataset.i];
   if (!g) return;
@@ -72,6 +80,14 @@ function bigSrcFor(g) {
   const p = g.preview;
   if (p.kind === 'raw' || p.kind === 'heif') return '/api/bigprev?rel=' + enc(p.rel);
   return '/api/media?rel=' + enc(p.rel);
+}
+function initialBigSrcFor(g) {
+  const raw = g && !isVideoGroup(g) && g.items.find((x) => x.kind === 'raw');
+  const edit = (raw && g.base) ? getSavedRawEdit(g.base) : null;
+  if (raw && edit && typeof rawDevUrlFor === 'function') {
+    return rawDevUrlFor(raw.rel, edit, 0);
+  }
+  return bigSrcFor(g);
 }
 function exifRelFor(g) {
   if (!g || isVideoGroup(g)) return null;
@@ -171,7 +187,7 @@ function scheduleLbPrefetch(idx) {
       if (!g || isVideoGroup(g)) continue;
       const im = new Image();
       im.decoding = 'async';
-      im.src = bigSrcFor(g);
+      im.src = initialBigSrcFor(g);
       lbPrefetchImgs.push(im);
       if (lbExifEnabled) {
         const erel = exifRelFor(g);
@@ -214,9 +230,14 @@ async function openLightbox(i, opts = {}) {
   cancelLbPrefetch();
   lbIndex = i;
   const isVideo = isVideoGroup(g);
+  const rawItemForEdit = !isVideo ? g.items.find((x) => x.kind === 'raw') : null;
+  const savedEdit = (rawItemForEdit && g.base) ? getSavedRawEdit(g.base) : null;
   const p = g.preview;
   const stage = $('#lbStage');
   const canvasEl = $('#lbCanvas');
+
+  // 若上一张有尚未落盘的自动保存参数，先立即刷盘，防止快速切图丢失
+  if (typeof flushPendingRawEdit === 'function') flushPendingRawEdit();
 
   // 每次切图/切视频前都先停掉残留视频、清掉超时定时器和报错浮层（避免后台继续占连接下载大视频）
   lbClearVideo();
@@ -266,8 +287,10 @@ async function openLightbox(i, opts = {}) {
     const img = document.createElement('img');
     img.dataset.pending = '1';
     const jpg = g.items.find((x) => x.kind === 'jpg');
-    // 有 JPG 就用原图/2048预览；只有 RAW / HEIF 时用服务端预览（浏览器不能解码）
-    img.src = bigSrcFor(g);
+    // 有已保存的 RAW 调整值时直出缓存显影图；否则有 JPG 用原图/2048预览，纯 RAW/HEIF 用服务端预览
+    const initialSrc = initialBigSrcFor(g);
+    let fellBackOrig = false;
+    img.src = initialSrc;
     img.style.visibility = 'hidden';   // 等 lbReset 把尺寸/缩放摆好再显形
     canvasEl.appendChild(img);
 
@@ -292,12 +315,24 @@ async function openLightbox(i, opts = {}) {
       scheduleLbSharpness(img, g, false);
     };
     img.addEventListener('load', finish, { once: true });
-    img.addEventListener('error', () => { lbSpinner(false); lbLoading = false; }, { once: true });
+    img.addEventListener('error', () => {
+      if (savedEdit && !fellBackOrig && canvasEl.contains(img)) {
+        fellBackOrig = true;
+        img.src = bigSrcFor(g);
+        return;
+      }
+      lbSpinner(false);
+      lbLoading = false;
+    });
     if (img.complete && img.naturalWidth) finish();
     // 加载完成后把真实像素尺寸显示出来，方便确认当前看的是原图还是预览
     img.addEventListener('load', () => {
       const nt = $('#qualityNote');
       if (!nt) return;
+      if (savedEdit && !fellBackOrig) {
+        nt.textContent = `RAW ${formatRawEditSummary(savedEdit)} · ${img.naturalWidth}×${img.naturalHeight}`;
+        return;
+      }
       const tag = !jpg
         ? (p.kind === 'raw' ? 'RAW 内嵌预览' : 'HEIF 转码预览')
         : (bigQuality === 'full' ? '原图' : '高清预览');
@@ -319,7 +354,9 @@ async function openLightbox(i, opts = {}) {
     [...qSeg.children].forEach((b) => b.classList.toggle('active', b.dataset.q === bigQuality));
     const note = $('#qualityNote');
     if (note) {
-      if (!hasJpg) {
+      if (savedEdit) {
+        note.textContent = `RAW ${formatRawEditSummary(savedEdit)} 加载中…`;
+      } else if (!hasJpg) {
         note.textContent = p.kind === 'raw' ? '显示的是 RAW 内嵌预览（浏览器无法解码 RAW）'
           : (p.kind === 'heif' ? 'HEIF 已转码为 JPEG 预览' : '');
       } else if (bigQuality === 'full') {
@@ -335,12 +372,13 @@ async function openLightbox(i, opts = {}) {
     peakWrap.style.display = isVideo ? 'none' : '';
     syncPeakUI();
   }
-  // RAW 提亮/暗部预览控件：只要同组有 RAW 且非纯视频就显示，切图自动复位
-  const hasRaw = !isVideo && !!g.items.find((x) => x.kind === 'raw');
+  // RAW 提亮/暗部/色温预览控件：只要同组有 RAW 且非纯视频就显示，若有已记住的参数自动恢复
+  const hasRaw = !isVideo && !!rawItemForEdit;
   const rawWrap = $('#rawDevWrap');
   if (rawWrap) {
     rawWrap.style.display = hasRaw ? '' : 'none';
-    resetRawDevState();
+    if (hasRaw && savedEdit && typeof loadSavedRawDevState === 'function') loadSavedRawDevState(savedEdit);
+    else resetRawDevState();
   }
   $('#lbName').textContent = p.name;
   const info = [
@@ -372,8 +410,21 @@ async function openLightbox(i, opts = {}) {
     dlRaw.style.display = 'none';
   }
   const delBtn = $('#lbDelete');
-  if (delBtn) delBtn.style.display = STATE.isLocal === false ? 'none' : '';
+  if (delBtn) {
+    delBtn.style.display = '';
+    const isRemote = STATE.isLocal === false;
+    delBtn.title = isRemote
+      ? '提交删除申请（等待主机确认后移入回收站，提交后远程不再显示）'
+      : `移入系统${trashName()}（可恢复）`;
+  }
+  const cancelReqBtn = $('#lbCancelDelReq');
+  if (cancelReqBtn) {
+    const showCancelReq = !!(currentFolder && currentFolder.isDeleteRequests && STATE.isLocal !== false);
+    cancelReqBtn.style.display = showCancelReq ? '' : 'none';
+  }
+  if (stage) stage.classList.toggle('is-video', isVideo);
   syncLbFavUI(g);
+  syncLbCoverUI(g);
   $('#lb').classList.add('show');
   lbSyncFillBtn();
 
@@ -383,7 +434,7 @@ async function openLightbox(i, opts = {}) {
   // 历史记录：push 一条带照片的地址，后退键就能退回网格
   const mode = opts.mode || 'push';
   if (mode !== 'none' && currentFolder) {
-    const pid = currentFolder.isFavorites ? g.base : groupBase(g);
+    const pid = isVirtualFolder(currentFolder) ? g.base : groupBase(g);
     const url = hashFor(currentFolder.rel, pid);
     const st = { folder: currentFolder.rel, p: pid };
     if (mode === 'replace') history.replaceState(st, '', url);
@@ -407,6 +458,19 @@ function syncLbFavUI(g) {
       : '<span class="star">☆</span> 收藏 [D]';
     badge.title = on ? '已收藏（点击或按 D 取消收藏）' : '收藏当前照片（快捷键 D）';
   }
+}
+
+function syncLbCoverUI(g) {
+  const btn = $('#lbSetCover');
+  if (!btn) return;
+  const cur = g || (window._shownGroups || [])[lbIndex];
+  const show = !!(cur && currentFolder && !isVirtualFolder(currentFolder) && coverCandidateRelForGroup(cur));
+  btn.style.display = show ? '' : 'none';
+  if (!show) return;
+  const isCov = isGroupCurrentCover(cur, currentFolder);
+  btn.classList.toggle('is-cover', isCov);
+  btn.textContent = isCov ? '✓ 当前封面' : '设为封面';
+  btn.title = isCov ? '当前已是此相册封面' : '将当前照片设为相册封面';
 }
 
 function syncGridFavCard(base, on) {
@@ -533,6 +597,8 @@ window.addEventListener('beforeunload', releaseOnLeave);
 
 /** 关大图；updateHistory=true 时后退一格（回到网格） */
 function closeLightbox(updateHistory = true) {
+  if (typeof flushPendingRawEdit === 'function') flushPendingRawEdit();
+  if (typeof setWbPickMode === 'function') setWbPickMode(false);
   if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); }
   cancelLbPrefetch();
   clearStage();                  // 先停掉视频/释放解码器
@@ -909,6 +975,13 @@ $('#lbStage').addEventListener('click', (e) => {
   if (!v) return;
   if (lbPinch) return;
 
+  if (typeof rawWbPickMode !== 'undefined' && rawWbPickMode) {
+    if (e.target.closest('img') === v.img && typeof pickWbAtClientPoint === 'function') {
+      pickWbAtClientPoint(e.clientX, e.clientY);
+    }
+    return;
+  }
+
   const c = lbCanvas().getBoundingClientRect();
   const fit = lbFitScale();
   const zoomed = v.scale > fit + 1e-4;
@@ -927,6 +1000,7 @@ $('#lbStage').addEventListener('click', (e) => {
 // 双击：放大状态下关闭大图
 $('#lbStage').addEventListener('dblclick', (e) => {
   if (lbLoading) return;
+  if (typeof rawWbPickMode !== 'undefined' && rawWbPickMode) return;
   if (e.target.closest('button')) return;
   if (!lbZoomedBeforeDbl) return;      // 在适应屏幕时双击 = 只是放大，不关闭
   e.preventDefault();
@@ -1107,4 +1181,14 @@ $('#lbFavBadge').addEventListener('click', (e) => {
   e.stopPropagation();
   toggleCurrentFavorite();
 });
+const lbSetCoverBtn = $('#lbSetCover');
+if (lbSetCoverBtn) {
+  lbSetCoverBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+  lbSetCoverBtn.addEventListener('dblclick', (e) => e.stopPropagation());
+  lbSetCoverBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const g = (window._shownGroups || [])[lbIndex];
+    if (g) setCurrentFolderCover(g);
+  });
+}
 

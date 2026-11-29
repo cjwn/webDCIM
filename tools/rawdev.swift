@@ -16,6 +16,8 @@ let shadow = max(0.0, min(2.0, Double(args.count >= 6 ? (Double(args[5]) ?? 0.0)
 let highlight = max(0.0, min(2.0, Double(args.count >= 7 ? (Double(args[6]) ?? 0.0) : 0.0)))
 let clipPpmPath = (args.count >= 8 && !args[7].isEmpty && args[7] != "0") ? args[7] : nil
 let noisePct = max(0.0, min(5.0, Double(args.count >= 9 ? (Double(args[8]) ?? 0.3) : 0.3)))
+let wbTemp = max(-100.0, min(100.0, Double(args.count >= 10 ? (Double(args[9]) ?? 0.0) : 0.0)))
+let wbTint = max(-100.0, min(100.0, Double(args.count >= 11 ? (Double(args[10]) ?? 0.0) : 0.0)))
 
 guard let filter = CIRAWFilter(imageURL: inURL) else {
     fputs("CIRAWFilter failed to open input\n", stderr)
@@ -40,6 +42,25 @@ if clipPpmPath != nil {
 guard var image = filter.outputImage else {
     fputs("CIRAWFilter produced nil outputImage\n", stderr)
     exit(1)
+}
+
+// 在 CoreImage 线性工作空间施加与 Windows 端完全一致的亮度守恒白平衡增益（色温 + 色调）
+if abs(wbTemp) > 0.01 || abs(wbTint) > 0.01, let cm = CIFilter(name: "CIColorMatrix") {
+    let t = wbTemp / 100.0
+    let u = wbTint / 100.0
+    let rMul = pow(2.0, 0.62 * t + 0.16 * u)
+    let gMul = pow(2.0, -0.45 * u)
+    let bMul = pow(2.0, -0.78 * t + 0.16 * u)
+    let lumNorm = 0.2126 * rMul + 0.7152 * gMul + 0.0722 * bMul
+    cm.setValue(image, forKey: kCIInputImageKey)
+    cm.setValue(CIVector(x: CGFloat(rMul / lumNorm), y: 0, z: 0, w: 0), forKey: "inputRVector")
+    cm.setValue(CIVector(x: 0, y: CGFloat(gMul / lumNorm), z: 0, w: 0), forKey: "inputGVector")
+    cm.setValue(CIVector(x: 0, y: 0, z: CGFloat(bMul / lumNorm), w: 0), forKey: "inputBVector")
+    cm.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+    cm.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputBiasVector")
+    if let wbImg = cm.outputImage {
+        image = wbImg
+    }
 }
 
 if scale < 0.999, let lan = CIFilter(name: "CILanczosScaleTransform") {
