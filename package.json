@@ -2,7 +2,8 @@
   "name": "output-web-viewer",
   "version": "1.0.0",
   "private": true,
-  "description": "E:OUTPUT 照片库本地/局域网浏览",
+  "license": "GPL-3.0-only",
+  "description": "本地/局域网照片库总览与 RAW 快速选片",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
