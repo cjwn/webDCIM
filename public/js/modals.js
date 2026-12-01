@@ -778,7 +778,8 @@ document.addEventListener('keydown', (e) => {
       const g = (window._shownGroups || [])[lbIndex];
       if (g && !isVideoGroup(g)) {
         e.preventDefault();
-        toggleFocusPeaking();
+        if (e.shiftKey) toggleFocusBox();
+        else toggleFocusPeaking();
       }
       return;
     }

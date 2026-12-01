@@ -1187,14 +1187,56 @@ $('#lbFill').addEventListener('click', (e) => {
   const st = $('#lbStage');
   if (lbView) st.classList.toggle('zoomed', lbView.scale > lbFitScale() + 1e-4 || lbHasOverflow());
 });
-document.addEventListener('fullscreenchange', () => {
+// 全屏下 2 秒鼠标静止自动淡出浮层按钮；切图时不重置/不跳显
+let lbFsIdleTimer = null;
+let lbFsLastX = null;
+let lbFsLastY = null;
+function lbFsClearIdle() {
+  if (lbFsIdleTimer) { clearTimeout(lbFsIdleTimer); lbFsIdleTimer = null; }
+}
+function lbFsArmIdle() {
+  lbFsClearIdle();
+  const st = $('#lbStage');
+  if (!st || !lbIsFullscreen()) return;
+  st.classList.remove('fs-idle');
+  lbFsIdleTimer = setTimeout(() => {
+    lbFsIdleTimer = null;
+    if (lbIsFullscreen()) st.classList.add('fs-idle');
+  }, 2000);
+}
+function onLbFullscreenChange() {
+  const isFs = lbIsFullscreen();
   const b = $('#lbFull');
-  if (b) b.textContent = document.fullscreenElement ? '✕ 退出全屏' : '⛶ 全屏';
+  if (b) b.textContent = isFs ? '✕ 退出全屏' : '⛶ 全屏';
+  const st = $('#lbStage');
+  if (isFs) {
+    lbFsLastX = null;
+    lbFsLastY = null;
+    lbFsArmIdle();
+  } else {
+    lbFsClearIdle();
+    if (st) st.classList.remove('fs-idle');
+  }
   requestAnimationFrame(() => {
     lbSyncFillBtn();
     if ($('#lb').classList.contains('show')) lbRefitIfFit();
   });
-});
+}
+document.addEventListener('fullscreenchange', onLbFullscreenChange);
+document.addEventListener('webkitfullscreenchange', onLbFullscreenChange);
+$('#lbStage').addEventListener('mousemove', (e) => {
+  if (!lbIsFullscreen()) return;
+  // 忽略换图/DOM 更新引起的同坐标伪 mousemove，防止按钮跳显
+  if (lbFsLastX === e.clientX && lbFsLastY === e.clientY) return;
+  const isFirst = lbFsLastX === null && lbFsLastY === null;
+  lbFsLastX = e.clientX;
+  lbFsLastY = e.clientY;
+  if (isFirst && $('#lbStage').classList.contains('fs-idle')) return;
+  lbFsArmIdle();
+}, { passive: true });
+$('#lbStage').addEventListener('touchstart', () => {
+  if (lbIsFullscreen()) lbFsArmIdle();
+}, { passive: true });
 $('#qualitySeg').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   setBigQuality(b.dataset.q);

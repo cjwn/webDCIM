@@ -25,9 +25,7 @@ let lbSharpEnabled = (() => {
   } catch { return true; }
 })();
 let focusPeakOn = false;
-let focusBoxOn = (() => {
-  try { return localStorage.getItem('focusBoxOn') === '1'; } catch { return false; }
-})();
+let focusBoxOn = false;
 let focusPeakLevelIdx = (() => {
   try {
     const saved = localStorage.getItem('focusPeakLevel');
@@ -697,11 +695,12 @@ function toggleLbSharpness() {
 function toggleFocusPeaking() {
   const g = (window._shownGroups || [])[lbIndex];
   if (!g || isVideoGroup(g)) return;
-  focusPeakOn = !focusPeakOn;
+  const next = !(focusPeakOn || focusBoxOn);
+  focusPeakOn = next;
+  focusBoxOn = next;
   syncPeakUI();
-  if (!focusPeakOn) {
-    if (focusBoxOn && lbCurrentSharp) renderFocusPeakingOverlay();
-    else lbHidePeakCanvas();
+  if (!next) {
+    lbHidePeakCanvas();
     return;
   }
   if (rawClip && !lbCurrentPeakData) {
@@ -724,7 +723,6 @@ function toggleFocusBox() {
   const g = (window._shownGroups || [])[lbIndex];
   if (!g || isVideoGroup(g)) return;
   focusBoxOn = !focusBoxOn;
-  try { localStorage.setItem('focusBoxOn', focusBoxOn ? '1' : '0'); } catch {}
   syncPeakUI();
   if (!focusBoxOn) {
     if (focusPeakOn && lbCurrentPeakData) renderFocusPeakingOverlay();

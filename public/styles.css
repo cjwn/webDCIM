@@ -268,7 +268,14 @@ body.sz-l .row .name .alias, body.sz-xl .row .name .alias{font-size:13px}
 #lb .stage:fullscreen .canvas{padding:0}
 #lb .stage:fullscreen .canvas img,#lb .stage:fullscreen .canvas video{max-height:100vh;max-width:100vw;
   border-radius:0;object-fit:contain}
-.stagebtns{position:absolute;top:10px;right:10px;display:flex;gap:6px;z-index:6}
+/* 全屏下 2 秒鼠标静止后淡出所有浮层按钮，切图时不跳显 */
+#lb .stage:fullscreen.fs-idle .stagebtns,
+#lb .stage:fullscreen.fs-idle .stage-cover,
+#lb .stage:fullscreen.fs-idle .nav,
+#lb .stage:-webkit-full-screen.fs-idle .stagebtns,
+#lb .stage:-webkit-full-screen.fs-idle .stage-cover,
+#lb .stage:-webkit-full-screen.fs-idle .nav{opacity:0!important;pointer-events:none!important;transition:opacity .35s ease}
+.stagebtns{position:absolute;top:10px;right:10px;display:flex;gap:6px;z-index:6;transition:opacity .22s ease}
 .stagebtns button{padding:5px 10px;font-size:12px;background:rgba(20,25,34,.8);
   border:1px solid rgba(80,92,112,.6);border-radius:8px;backdrop-filter:blur(4px);
   opacity:.5;transition:opacity .15s,background .15s,border-color .15s,color .15s}
