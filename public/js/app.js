@@ -1011,13 +1011,17 @@ function groupFiles(files) {
     g.main = g.items[0];
     g.size = g.items.reduce((a, i) => a + i.size, 0);
     g.kinds = [...new Set(g.items.map((i) => i.kind))];
-    // 优先 JPG（与大图一致且最快）；其次 RAW（有内嵌 JPEG 秒出，无内嵌时 Windows 走 dcraw_emu / macOS 走 sips 完整渲染，
-    // 避免 Windows 上 ffmpeg 无法拼合佳能分块 HIF 导致缩略图只显示左上角一小块瓦片）
-    g.preview =
-      g.items.find((i) => i.kind === 'jpg') ||
-      g.items.find((i) => i.kind === 'raw') ||
-      g.items.find((i) => i.kind === 'heif') ||
-      g.items.find((i) => i.kind === 'video') || g.items[0];
+    // macOS：原生 sips 完美支持 10-bit/tiled HIF，且抽 RAW 内嵌预览极快（无需 sharp），故优先 heif → raw → jpg；
+    // Windows：保持优先 jpg → raw → heif，避免 ffmpeg 无法拼合佳能分块 HIF
+    g.preview = STATE.platform === 'darwin'
+      ? (g.items.find((i) => i.kind === 'heif') ||
+         g.items.find((i) => i.kind === 'raw') ||
+         g.items.find((i) => i.kind === 'jpg') ||
+         g.items.find((i) => i.kind === 'video') || g.items[0])
+      : (g.items.find((i) => i.kind === 'jpg') ||
+         g.items.find((i) => i.kind === 'raw') ||
+         g.items.find((i) => i.kind === 'heif') ||
+         g.items.find((i) => i.kind === 'video') || g.items[0]);
   }
   if (currentFolder && currentFolder.isFavorites) {
     out.sort((a, b) => ((favoriteAddedAt[b.base] || 0) - (favoriteAddedAt[a.base] || 0)) || a.base.localeCompare(b.base));

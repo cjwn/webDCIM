@@ -115,9 +115,10 @@ function isVideoGroup(g) {
 function bigSrcFor(g) {
   const jpg = g.items.find((x) => x.kind === 'jpg');
   if (jpg) return bigQuality === 'full' ? '/api/media?rel=' + enc(jpg.rel) : '/api/bigprev?rel=' + enc(jpg.rel);
+  const heif = g.items.find((x) => x.kind === 'heif');
+  if (STATE.platform === 'darwin' && heif) return '/api/bigprev?rel=' + enc(heif.rel) + '&pv=2';
   const raw = g.items.find((x) => x.kind === 'raw');
   if (raw) return '/api/bigprev?rel=' + enc(raw.rel) + '&pv=2';
-  const heif = g.items.find((x) => x.kind === 'heif');
   if (heif) return '/api/bigprev?rel=' + enc(heif.rel) + '&pv=2';
   const p = g.preview;
   if (p.kind === 'raw' || p.kind === 'heif') return '/api/bigprev?rel=' + enc(p.rel) + '&pv=2';
@@ -668,7 +669,13 @@ function closeLightbox(updateHistory = true) {
   lbExifToken++;                  // 作废在途的 EXIF 请求，别让它回来写已关闭的灯箱
   if (currentFolder && currentFolder.isFavorites && favDirtyInDetail) {
     favDirtyInDetail = false;
+    gridDirtyInLightbox = false;
     refreshFavoritesDetailFromLocal();
+  } else if (typeof gridDirtyInLightbox !== 'undefined' && gridDirtyInLightbox) {
+    gridDirtyInLightbox = false;
+    if (currentFolder && currentFolder.isFavorites && typeof updateFavoritesDetailMeta === 'function') updateFavoritesDetailMeta();
+    else if (currentFolder && currentFolder.isDeleteRequests && typeof updateDeleteRequestsDetailMeta === 'function') updateDeleteRequestsDetailMeta();
+    if (currentFolder) renderGrid();
   }
   resumeThumbWork();
   if (!updateHistory) return;

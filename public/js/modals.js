@@ -140,6 +140,84 @@ const trashName = () => (STATE.platform === 'win32' ? '回收站' : '废纸篓')
 const pendingDeleteRels = new Set();
 const deleteQueue = [];
 let deleteWorkerRunning = false;
+let gridDirtyInLightbox = false;
+
+function pruneDeletedFromGroups(groupList, delSet) {
+  if (!Array.isArray(groupList)) return [];
+  const isMac = STATE.platform === 'darwin';
+  const next = [];
+  for (const g of groupList) {
+    if (!g.items.some((x) => delSet.has(x.rel))) {
+      next.push(g);
+      continue;
+    }
+    const items = g.items.filter((x) => !delSet.has(x.rel));
+    if (!items.length) continue;
+    const videos = items.filter((x) => x.kind === 'video').map((x) => x.rel);
+    const kinds = [...new Set(items.map((x) => x.kind))];
+    const preview = isMac
+      ? (items.find((x) => x.kind === 'heif') ||
+         items.find((x) => x.kind === 'raw') ||
+         items.find((x) => x.kind === 'jpg') ||
+         items.find((x) => x.kind === 'video') || items[0])
+      : (items.find((x) => x.kind === 'jpg') ||
+         items.find((x) => x.kind === 'raw') ||
+         items.find((x) => x.kind === 'heif') ||
+         items.find((x) => x.kind === 'video') || items[0]);
+    next.push({
+      ...g,
+      items,
+      videos,
+      main: items[0],
+      size: items.reduce((a, x) => a + x.size, 0),
+      kinds,
+      preview,
+    });
+  }
+  return next;
+}
+
+/** 灯箱内删除时，仅精准移除/更新对应卡片 DOM 并重排 data-i，不销毁重建整个网格（0ms 退出灯箱，已加载缩略图不重刷） */
+function patchGridAfterLightboxDelete(prevShown, nextShown) {
+  const grid = $('#grid');
+  if (!grid || !nextShown.length) {
+    gridDirtyInLightbox = true;
+    return;
+  }
+  const cards = [...grid.querySelectorAll('.card')];
+  if (cards.length !== prevShown.length) {
+    gridDirtyInLightbox = true;
+    return;
+  }
+  const nextIndexByBase = new Map();
+  nextShown.forEach((g, idx) => nextIndexByBase.set(g.base, idx));
+  for (let i = 0; i < prevShown.length; i++) {
+    const g = prevShown[i];
+    const card = cards[i];
+    const nextIdx = nextIndexByBase.get(g.base);
+    if (nextIdx === undefined) {
+      if (gridIO) try { gridIO.unobserve(card); } catch {}
+      if (typeof gridWant !== 'undefined') gridWant.delete(card);
+      if (typeof gridActive !== 'undefined') gridActive.delete(card);
+      card.remove();
+    } else {
+      card.dataset.i = String(nextIdx);
+      const ng = nextShown[nextIdx];
+      if (ng.items.length !== g.items.length) {
+        const tagEl = card.querySelector('.tag');
+        if (tagEl) tagEl.innerHTML = ng.kinds.map((k) => `<span class="${kindClass(k)}">${KIND_LABEL[k]}</span>`).join('');
+      }
+    }
+  }
+  const hint = $('#gridHint');
+  if (hint) {
+    hint.textContent = `${nextShown.length} 项` + (currentGroups.length !== nextShown.length ? ` / 共 ${currentGroups.length}` : '') +
+      (thumbMode === 'off' ? ' · 点击卡片加载缩略图，再点一次看大图' : ' · 点击看大图');
+  }
+  if (currentFolder && currentFolder.isFavorites) updateFavoritesDetailMeta();
+  else if (currentFolder && currentFolder.isDeleteRequests) updateDeleteRequestsDetailMeta();
+  gridDirtyInLightbox = false;
+}
 
 function closeDelModal(force = false) {
   if (!force && typeof approveAllBusy !== 'undefined' && approveAllBusy) return;
@@ -169,6 +247,7 @@ function rollbackDeletedRows(rows, folderRel, restoreFavBases) {
   currentGroups = groupFiles(currentFiles);
   if (currentFolder && currentFolder.isFavorites) updateFavoritesDetailMeta();
   else if (currentFolder && currentFolder.isDeleteRequests) updateDeleteRequestsDetailMeta();
+  gridDirtyInLightbox = false;
   renderGrid();
   if (lbOpen && activeBase) {
     const nextIdx = (window._shownGroups || []).findIndex((x) => x.base === activeBase);
@@ -267,11 +346,22 @@ function execDeleteRels(rels, groupKeyBefore) {
       }
     }
   }
-  currentGroups = groupFiles(currentFiles);
-  if (currentFolder && currentFolder.isFavorites) updateFavoritesDetailMeta();
-  else if (currentFolder && currentFolder.isDeleteRequests) updateDeleteRequestsDetailMeta();
+  const lbOpen = $('#lb').classList.contains('show');
   const prevIdx = lbIndex;
-  renderGrid();
+  if (lbOpen) {
+    // 灯箱内删除：增量更新分组并精准移除对应卡片 DOM，不重排全部文件也不整页重建网格
+    const prevShown = window._shownGroups || [];
+    currentGroups = pruneDeletedFromGroups(currentGroups, delSet);
+    const nextShown = pruneDeletedFromGroups(prevShown, delSet);
+    window._shownGroups = nextShown;
+    patchGridAfterLightboxDelete(prevShown, nextShown);
+  } else {
+    currentGroups = groupFiles(currentFiles);
+    gridDirtyInLightbox = false;
+    if (currentFolder && currentFolder.isFavorites) updateFavoritesDetailMeta();
+    else if (currentFolder && currentFolder.isDeleteRequests) updateDeleteRequestsDetailMeta();
+    renderGrid();
+  }
 
   const groups = window._shownGroups || [];
   if (!groups.length) {
