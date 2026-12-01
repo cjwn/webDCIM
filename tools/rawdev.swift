@@ -128,6 +128,81 @@ func parsePpm16(_ data: Data) -> (w: Int, h: Int, offset: Int)? {
     return (w, h, offset)
 }
 
+if clipPpmPath == "__ci_linear__",
+   let rawLinFilter = CIRAWFilter(imageURL: inURL),
+   let linCS = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) {
+    // 兜底：当 dcraw_emu 不支持新机身压缩 RAW（如尼康 Z5 II）时，直接用 CIRAWFilter 自身线性浮点图做溢出检测
+    rawLinFilter.scaleFactor = 1.0
+    rawLinFilter.exposure = 0.0
+    rawLinFilter.boostAmount = 0.0
+    rawLinFilter.shadowBias = 0.0
+    rawLinFilter.baselineExposure = 0.0
+    rawLinFilter.isGamutMappingEnabled = false
+    rawLinFilter.isLensCorrectionEnabled = false
+    if var linImg = rawLinFilter.outputImage {
+        if scale < 0.999, let lan = CIFilter(name: "CILanczosScaleTransform") {
+            lan.setValue(linImg, forKey: kCIInputImageKey)
+            lan.setValue(scale, forKey: kCIInputScaleKey)
+            lan.setValue(1.0, forKey: kCIInputAspectRatioKey)
+            if let s = lan.outputImage { linImg = s }
+        }
+        let extent = image.extent.integral
+        let w = Int(extent.width)
+        let h = Int(extent.height)
+        if w > 0 && h > 0 {
+            let count = w * h
+            var linBuf = [Float](repeating: 0, count: count * 4)
+            var outBuf = [UInt8](repeating: 0, count: count * 4)
+            linBuf.withUnsafeMutableBytes { ptr in
+                context.render(linImg, toBitmap: ptr.baseAddress!, rowBytes: w * 16, bounds: extent, format: .RGBAf, colorSpace: linCS)
+            }
+            outBuf.withUnsafeMutableBytes { ptr in
+                context.render(image, toBitmap: ptr.baseAddress!, rowBytes: w * 4, bounds: extent, format: .RGBA8, colorSpace: srgbCS)
+            }
+            // 自适应高光饱和上限（取各通道极值下限且至少 1.8，避免把 SDR 1.0 以上的正常云朵误判死白）
+            var maxR: Float = 0, maxG: Float = 0, maxB: Float = 0
+            for i in 0..<count {
+                let o = i * 4
+                if linBuf[o] > maxR { maxR = linBuf[o] }
+                if linBuf[o + 1] > maxG { maxG = linBuf[o + 1] }
+                if linBuf[o + 2] > maxB { maxB = linBuf[o + 2] }
+            }
+            let hiThresh: Float = max(1.8, min(maxR, min(maxG, maxB)) * 0.985)
+            let loThresh: Float = 0.00002
+            let noiseThresh: Float = noisePct > 0.0 ? Float(noisePct / 100.0) : 0.0
+            for i in 0..<count {
+                let o = i * 4
+                let r = linBuf[o], g = linBuf[o + 1], b = linBuf[o + 2]
+                if r >= hiThresh && g >= hiThresh && b >= hiThresh {
+                    outBuf[o] = 255
+                    outBuf[o + 1] = UInt8(Int(outBuf[o + 1]) / 5)
+                    outBuf[o + 2] = UInt8(Int(outBuf[o + 2]) / 5)
+                    outBuf[o + 3] = 255
+                } else if r <= loThresh && g <= loThresh && b <= loThresh {
+                    outBuf[o] = UInt8(Int(outBuf[o]) / 5)
+                    outBuf[o + 1] = UInt8(min(255, Int(outBuf[o + 1]) / 4 + 35))
+                    outBuf[o + 2] = 255
+                    outBuf[o + 3] = 255
+                } else if noiseThresh > loThresh && r <= noiseThresh && g <= noiseThresh && b <= noiseThresh {
+                    outBuf[o] = UInt8(Int(outBuf[o]) / 4)
+                    outBuf[o + 1] = UInt8(min(255, Int(outBuf[o + 1]) / 3 + 170))
+                    outBuf[o + 2] = 255
+                    outBuf[o + 3] = 255
+                }
+            }
+            let data = Data(outBuf)
+            let compImg = CIImage(bitmapData: data, bytesPerRow: w * 4, size: CGSize(width: w, height: h), format: .RGBA8, colorSpace: srgbCS)
+            do {
+                try context.writeJPEGRepresentation(of: compImg, to: outURL, colorSpace: srgbCS, options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.90])
+                exit(0)
+            } catch {
+                fputs("writeJPEGRepresentation (ci_linear clip) failed: \(error)\n", stderr)
+                exit(1)
+            }
+        }
+    }
+}
+
 if let ppmPath = clipPpmPath, let ppmData = try? Data(contentsOf: URL(fileURLWithPath: ppmPath)),
    let ppm = parsePpm16(ppmData) {
     let extent = image.extent.integral

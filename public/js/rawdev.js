@@ -97,7 +97,7 @@ function rawDevUrlFor(rawRel, params, clip = 0) {
   const whiten = Number(params && params.whiten) || 0;
   const rosy = Number(params && params.rosy) || 0;
   const maxPx = bigQuality === 'full' ? 0 : 2048;
-  return `/api/rawdev?rel=${enc(rawRel)}&ev=${enc(ev)}&sh=${enc(sh)}&hl=${enc(hl)}&wt=${enc(temp)}&wn=${enc(tint)}&sk=${enc(skin)}&sw=${enc(whiten)}&sr=${enc(rosy)}&clip=${clip ? 1 : 0}&np=${enc(rawNoisePct)}&max=${maxPx}&v=29`;
+  return `/api/rawdev?rel=${enc(rawRel)}&ev=${enc(ev)}&sh=${enc(sh)}&hl=${enc(hl)}&wt=${enc(temp)}&wn=${enc(tint)}&sk=${enc(skin)}&sw=${enc(whiten)}&sr=${enc(rosy)}&clip=${clip ? 1 : 0}&np=${enc(rawNoisePct)}&max=${maxPx}&v=30`;
 }
 
 function sameRawParams(a, b) {

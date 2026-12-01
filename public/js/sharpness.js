@@ -25,6 +25,9 @@ let lbSharpEnabled = (() => {
   } catch { return true; }
 })();
 let focusPeakOn = false;
+let focusBoxOn = (() => {
+  try { return localStorage.getItem('focusBoxOn') === '1'; } catch { return false; }
+})();
 let focusPeakLevelIdx = (() => {
   try {
     const saved = localStorage.getItem('focusPeakLevel');
@@ -65,11 +68,16 @@ function lbSyncPeakBox() {
 function syncPeakUI() {
   const bMain = $('#btnFocusPeak');
   const bLv = $('#btnPeakLevel');
+  const bBox = $('#btnFocusBox');
   const lv = PEAK_LEVELS[focusPeakLevelIdx] || PEAK_LEVELS[1];
   if (bMain) bMain.classList.toggle('active', focusPeakOn);
   if (bLv) {
     bLv.textContent = lv.label;
     bLv.classList.toggle('on', focusPeakOn);
+  }
+  if (bBox) {
+    bBox.classList.toggle('active', focusBoxOn);
+    bBox.setAttribute('aria-pressed', focusBoxOn ? 'true' : 'false');
   }
 }
 function syncSharpToggleUI() {
@@ -437,7 +445,10 @@ function sampleTileWidthBilinear(meta, fx, fy) {
 }
 
 function renderFocusPeakingOverlay() {
-  if (!focusPeakOn || !lbCurrentPeakData || !lbView) {
+  const meta = lbCurrentSharp;
+  const wantPeak = !!(focusPeakOn && lbCurrentPeakData);
+  const wantBoxes = !!(focusBoxOn && meta && (meta.faceBox || meta.afPoint));
+  if ((!wantPeak && !wantBoxes) || !lbView) {
     lbHidePeakCanvas();
     return;
   }
@@ -449,75 +460,88 @@ function renderFocusPeakingOverlay() {
     pk.id = 'lbPeakCanvas';
     canvasEl.appendChild(pk);
   }
-  const { w, h, crispMap } = lbCurrentPeakData;
-  const lv = PEAK_LEVELS[focusPeakLevelIdx] || PEAK_LEVELS[1];
-  const meta = lbCurrentSharp;
+  let w, h;
+  if (wantPeak) {
+    w = lbCurrentPeakData.w;
+    h = lbCurrentPeakData.h;
+  } else {
+    const nw = lbView.nw || 800, nh = lbView.nh || 600;
+    const sc = Math.min(1, PEAK_MAP_DIM / Math.max(nw, nh));
+    w = Math.max(16, Math.round(nw * sc));
+    h = Math.max(16, Math.round(nh * sc));
+  }
 
   pk.width = w;
   pk.height = h;
   const ctx = pk.getContext('2d');
-  const imgData = ctx.createImageData(w, h);
-  const out = imgData.data;
+  ctx.clearRect(0, 0, w, h);
 
-  // 先结合 1:1 空间合焦宽度遮罩（tileWidths）计算每个像素的真实合焦权重
-  const total = w * h;
-  const weighted = new Float32Array(total);
-  const BINS = 256;
-  const hist = new Int32Array(BINS);
-  let maxVal = 0;
+  if (wantPeak) {
+    const { crispMap } = lbCurrentPeakData;
+    const lv = PEAK_LEVELS[focusPeakLevelIdx] || PEAK_LEVELS[1];
+    const imgData = ctx.createImageData(w, h);
+    const out = imgData.data;
 
-  for (let y = 0; y < h; y++) {
-    const fy = (y + 0.5) / h;
-    const rowOff = y * w;
-    for (let x = 0; x < w; x++) {
-      const idx = rowOff + x;
-      const c = crispMap[idx];
-      if (c <= lv.floor) continue;
-      // 用 1:1 原生边缘宽度做空间硬门槛：失焦块直接归零，绝不给糊掉的物体亮绿点
-      const tileW = sampleTileWidthBilinear(meta, (x + 0.5) / w, fy);
-      if (tileW >= lv.maxW) continue;
-      const focusW = Math.min(1, Math.max(0.18, (lv.maxW - tileW) / Math.max(0.35, lv.maxW - 1.15)));
-      const v = c * focusW;
-      if (v <= lv.floor) continue;
-      weighted[idx] = v;
-      if (v > maxVal) maxVal = v;
-    }
-  }
+    // 先结合 1:1 空间合焦宽度遮罩（tileWidths）计算每个像素的真实合焦权重
+    const total = w * h;
+    const weighted = new Float32Array(total);
+    const BINS = 256;
+    const hist = new Int32Array(BINS);
+    let maxVal = 0;
 
-  if (maxVal > lv.floor) {
-    const cap = Math.max(lv.floor * 2.5, maxVal);
-    const invScale = (BINS - 1) / cap;
-    for (let i = 0; i < total; i++) {
-      const v = weighted[i];
-      if (v <= lv.floor) continue;
-      let b = (v * invScale) | 0;
-      if (b >= BINS) b = BINS - 1;
-      hist[b]++;
-    }
-    const targetPx = Math.max(100, Math.floor(total * lv.pct));
-    let acc = 0, thresh = lv.floor;
-    for (let b = BINS - 1; b >= 0; b--) {
-      acc += hist[b];
-      if (acc >= targetPx) {
-        thresh = Math.max(lv.floor, b / invScale);
-        break;
+    for (let y = 0; y < h; y++) {
+      const fy = (y + 0.5) / h;
+      const rowOff = y * w;
+      for (let x = 0; x < w; x++) {
+        const idx = rowOff + x;
+        const c = crispMap[idx];
+        if (c <= lv.floor) continue;
+        // 用 1:1 原生边缘宽度做空间硬门槛：失焦块直接归零，绝不给糊掉的物体亮绿点
+        const tileW = sampleTileWidthBilinear(meta, (x + 0.5) / w, fy);
+        if (tileW >= lv.maxW) continue;
+        const focusW = Math.min(1, Math.max(0.18, (lv.maxW - tileW) / Math.max(0.35, lv.maxW - 1.15)));
+        const v = c * focusW;
+        if (v <= lv.floor) continue;
+        weighted[idx] = v;
+        if (v > maxVal) maxVal = v;
       }
     }
-    const denom = Math.max(0.12, (maxVal - thresh) * 0.85);
-    for (let i = 0, p = 0; i < total; i++, p += 4) {
-      const v = weighted[i];
-      if (v <= thresh) continue;
-      const t = Math.min(1, (v - thresh) / denom);
-      out[p]     = (40 + t * 110) | 0;
-      out[p + 1] = 255;
-      out[p + 2] = (145 + t * 75) | 0;
-      out[p + 3] = (115 + t * 125) | 0;
-    }
-  }
-  ctx.putImageData(imgData, 0, 0);
 
-  // 若检出人脸，在峰值图层上绘制相机眼控风格的四角对焦框，直观标出人脸评估区
-  if (meta && meta.faceBox) {
+    if (maxVal > lv.floor) {
+      const cap = Math.max(lv.floor * 2.5, maxVal);
+      const invScale = (BINS - 1) / cap;
+      for (let i = 0; i < total; i++) {
+        const v = weighted[i];
+        if (v <= lv.floor) continue;
+        let b = (v * invScale) | 0;
+        if (b >= BINS) b = BINS - 1;
+        hist[b]++;
+      }
+      const targetPx = Math.max(100, Math.floor(total * lv.pct));
+      let acc = 0, thresh = lv.floor;
+      for (let b = BINS - 1; b >= 0; b--) {
+        acc += hist[b];
+        if (acc >= targetPx) {
+          thresh = Math.max(lv.floor, b / invScale);
+          break;
+        }
+      }
+      const denom = Math.max(0.12, (maxVal - thresh) * 0.85);
+      for (let i = 0, p = 0; i < total; i++, p += 4) {
+        const v = weighted[i];
+        if (v <= thresh) continue;
+        const t = Math.min(1, (v - thresh) / denom);
+        out[p]     = (40 + t * 110) | 0;
+        out[p + 1] = 255;
+        out[p + 2] = (145 + t * 75) | 0;
+        out[p + 3] = (115 + t * 125) | 0;
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  // 开启「对焦/人脸」时，在叠加层绘制人脸四角对焦框与机身 EXIF 对焦点框
+  if (wantBoxes && meta.faceBox) {
     const fb = meta.faceBox;
     const fx = fb.x * w, fy = fb.y * h, fw = fb.w * w, fh = fb.h * h;
     const corner = Math.max(6, Math.min(18, Math.min(fw, fh) * 0.25));
@@ -536,8 +560,8 @@ function renderFocusPeakingOverlay() {
     ctx.stroke();
   }
 
-  // 若有机身 EXIF 对焦点，在峰值图层上绘制相机对焦点框与中心十字，直观展示焦点落点
-  if (meta && meta.afPoint) {
+  // 若有机身 EXIF 对焦点，在叠加图层上绘制相机对焦点框与中心十字，直观展示焦点落点
+  if (wantBoxes && meta.afPoint) {
     const af = meta.afPoint;
     const cx = af.x * w, cy = af.y * h;
     const aw = Math.max(18, (af.w || 0.06) * w);
@@ -578,17 +602,14 @@ async function fetchServerSharpness(rel) {
 
 function scheduleLbSharpness(img, g, isClipOverlay) {
   if (!img || !g || isVideoGroup(g)) return;
-  if (!lbSharpEnabled && !focusPeakOn) {
+  if (!lbSharpEnabled && !focusPeakOn && !focusBoxOn) {
     renderLbSharpUI();
     return;
   }
   if (isClipOverlay) {
     if (lbCurrentSharp) renderLbSharpUI();
-    if (focusPeakOn && lbCurrentPeakData) {
-      lbSyncPeakBox();
-      const pk = $('#lbPeakCanvas');
-      if (pk) pk.classList.add('show');
-      lbApply();
+    if ((focusPeakOn && lbCurrentPeakData) || (focusBoxOn && lbCurrentSharp)) {
+      renderFocusPeakingOverlay();
     }
     return;
   }
@@ -608,8 +629,8 @@ function scheduleLbSharpness(img, g, isClipOverlay) {
     lbSharpCache.set(targetRel, meta);
     if (lbSharpCache.size > 300) lbSharpCache.delete(lbSharpCache.keys().next().value);
     renderLbSharpUI();
-    if (focusPeakOn) {
-      if (!lbCurrentPeakData && lbView && lbView.img === img) {
+    if (focusPeakOn || focusBoxOn) {
+      if (focusPeakOn && !lbCurrentPeakData && lbView && lbView.img === img) {
         lbCurrentPeakData = buildPeakCrispMap(img);
       }
       renderFocusPeakingOverlay();
@@ -645,7 +666,7 @@ function toggleLbSharpness() {
   try { localStorage.setItem('lbSharpOn', lbSharpEnabled ? '1' : '0'); } catch {}
   syncSharpToggleUI();
   if (!lbSharpEnabled) {
-    if (!focusPeakOn) lbSharpToken++;
+    if (!focusPeakOn && !focusBoxOn) lbSharpToken++;
     renderLbSharpUI();
     return;
   }
@@ -679,7 +700,8 @@ function toggleFocusPeaking() {
   focusPeakOn = !focusPeakOn;
   syncPeakUI();
   if (!focusPeakOn) {
-    lbHidePeakCanvas();
+    if (focusBoxOn && lbCurrentSharp) renderFocusPeakingOverlay();
+    else lbHidePeakCanvas();
     return;
   }
   if (rawClip && !lbCurrentPeakData) {
@@ -698,6 +720,24 @@ function toggleFocusPeaking() {
   }
 }
 
+function toggleFocusBox() {
+  const g = (window._shownGroups || [])[lbIndex];
+  if (!g || isVideoGroup(g)) return;
+  focusBoxOn = !focusBoxOn;
+  try { localStorage.setItem('focusBoxOn', focusBoxOn ? '1' : '0'); } catch {}
+  syncPeakUI();
+  if (!focusBoxOn) {
+    if (focusPeakOn && lbCurrentPeakData) renderFocusPeakingOverlay();
+    else lbHidePeakCanvas();
+    return;
+  }
+  if (lbCurrentSharp) {
+    renderFocusPeakingOverlay();
+  } else if (lbView && lbView.img) {
+    scheduleLbSharpness(lbView.img, g, false);
+  }
+}
+
 function cyclePeakLevel() {
   focusPeakLevelIdx = (focusPeakLevelIdx + 1) % PEAK_LEVELS.length;
   try { localStorage.setItem('focusPeakLevel', PEAK_LEVELS[focusPeakLevelIdx].key); } catch {}
@@ -712,3 +752,4 @@ function cyclePeakLevel() {
 }
 $('#btnFocusPeak').addEventListener('click', toggleFocusPeaking);
 $('#btnPeakLevel').addEventListener('click', cyclePeakLevel);
+$('#btnFocusBox').addEventListener('click', toggleFocusBox);
