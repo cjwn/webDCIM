@@ -598,6 +598,7 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if ($('#smbCopyDialog').open) return;
   if ($('#delModal').classList.contains('show')) {
     if (e.key === 'Escape') { e.preventDefault(); closeDelModal(); return; }
     if ((e.key === 'd' || e.key === 'D') && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat) {

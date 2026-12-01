@@ -82,6 +82,7 @@
       <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
         <button id="btnRejectAllDelReq" style="display:none" title="取消全部删除申请，照片将重新对远程可见">↩ 全部保留</button>
         <button id="btnApproveAllDelReq" class="btn-danger" style="display:none" title="将所有申请删除的文件一键移入回收站">🗑 一键删除全部</button>
+        <button id="btnSmbCopy" hidden>复制到 SMB</button>
         <button id="btnOpenFolder">📂 在资源管理器中打开</button>
       </span>
     </div>
@@ -351,10 +352,33 @@
 
 <div class="toast" id="toast"></div>
 
+<dialog id="smbCopyDialog" aria-labelledby="smbCopyTitle">
+  <form id="smbCopyForm">
+    <h2 id="smbCopyTitle">复制到 SMB</h2>
+    <label for="smbCopyDestination">目标文件夹</label>
+    <input id="smbCopyDestination" type="text" required spellcheck="false" autocomplete="off">
+    <label for="smbCopyScope">复制范围</label>
+    <select id="smbCopyScope">
+      <option value="folder">当前文件夹（含子目录）</option>
+      <option value="favorites">收藏相册</option>
+    </select>
+    <label><input id="smbCopyJpeg" type="checkbox"> 仅复制 JPG / JPEG</label>
+    <p>使用系统已连接的共享路径，保留照片库的相对目录和源文件。相同文件跳过，内容不同的同名文件会列为冲突。</p>
+    <progress id="smbCopyProgress" hidden></progress>
+    <p id="smbCopyStatus" role="status"></p>
+    <ul id="smbCopyIssues" hidden></ul>
+    <div class="smb-copy-actions">
+      <button id="smbCopyClose" type="button">关闭</button>
+      <button id="smbCopyStart" type="submit" disabled>开始复制</button>
+    </div>
+  </form>
+</dialog>
+
 <script src="/js/app.js" defer></script>
 <script src="/js/lightbox.js" defer></script>
 <script src="/js/sharpness.js" defer></script>
 <script src="/js/rawdev.js" defer></script>
 <script src="/js/modals.js" defer></script>
+<script src="/js/smb-copy.js" defer></script>
 </body>
 </html>

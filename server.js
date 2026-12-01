@@ -22,6 +22,7 @@ const os = require('os');
 const { spawn } = require('child_process');
 const { moveToTrash, restoreFromTrash, ensureWinTrashBin } = require('./lib/trash');
 const { createRawDev } = require('./lib/rawdev');
+const { copyPhotos } = require('./lib/smb-copy');
 const { createSharpnessService } = require('./lib/sharpness');
 
 // ---------------------------------------------------------------- 配置
@@ -2454,6 +2455,58 @@ async function undoLastDelete() {
 }
 
 // ---------------------------------------------------------------- 路由
+let smbCopyJob = null;
+const smbTargetFile = path.join(CACHE_DIR, 'smb-copy-target.json');
+
+async function handleSmbCopy(req, res) {
+  const host = req.headers.host || '';
+  if (!isLocalRequest(req) || !/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) {
+    return send(res, 403, '仅支持本机 localhost 访问');
+  }
+  if (req.method === 'GET') {
+    let destination = '';
+    try { destination = JSON.parse(await fsp.readFile(smbTargetFile, 'utf8')); } catch {}
+    return sendJson(res, { ok: true, destination, job: smbCopyJob }, req);
+  }
+  if (req.method !== 'POST' || req.headers['x-webdcim-smb-copy'] !== '1' ||
+      req.headers.origin !== 'http://' + host) return send(res, 403, '需要本机同源请求');
+
+  try {
+    const body = await readJsonBody(req);
+    if (smbCopyJob?.running) throw new Error('已有复制任务正在运行');
+    if (!ROOT || state.status !== 'ready' || body.root !== ROOT) {
+      throw new Error('照片库已切换或仍在扫描，请重新打开复制窗口');
+    }
+    const destination = typeof body.destination === 'string' ? body.destination.trim() : '';
+    if (!path.isAbsolute(destination) || destination.includes('\0')) throw new Error('请输入目标文件夹的绝对路径');
+    const entries = body.scope === 'favorites'
+      ? buildFavoritesData().fileList
+      : state.folders.find((folder) => folder.rel === body.rel)?.fileList;
+    const files = (entries || []).map(([rel]) => rel).filter((rel) => {
+      const kind = kindOf(rel);
+      return body.jpegOnly ? ['.jpg', '.jpeg'].includes(extOf(rel)) : kind !== 'other';
+    });
+    if (!files.length) throw new Error('当前范围没有符合条件的照片或视频');
+
+    const root = ROOT;
+    const job = smbCopyJob = {
+      running: true, total: files.length, done: 0, current: '',
+      copied: 0, identical: 0, conflict: 0, failed: 0, issues: [],
+    };
+    try {
+      await fsp.writeFile(smbTargetFile, JSON.stringify(destination));
+    } catch (err) {
+      logOp('SMB', '保存目标失败：' + err.message);
+    }
+    copyPhotos(root, destination, files, job)
+      .catch((err) => { job.error = err.message; })
+      .finally(() => { job.running = false; job.current = ''; });
+    return sendJson(res, { ok: true, job }, req);
+  } catch (err) {
+    return sendJson(res, { ok: false, error: err.message }, req);
+  }
+}
+
 async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const p = url.pathname;
@@ -2485,6 +2538,7 @@ async function handle(req, res) {
     });
     return res.end(buf);
   }
+  if (p === '/api/smb-copy') return handleSmbCopy(req, res);
   if (p === '/favicon.ico') return send(res, 204, '');
 
   // 扫描状态（前端轮询）

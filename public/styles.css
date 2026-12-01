@@ -426,3 +426,29 @@ body.sz-m .row .coverwrap,body.sz-s .row .coverwrap{width:var(--cover);height:va
 .card .cover-btn.is-cover{color:#5cf0b5;border-color:rgba(56,211,159,.55);background:rgba(12,28,24,.88);font-weight:600}
 .card .cover-btn.is-cover:hover{color:#7af7c8;border-color:var(--accent2);background:rgba(18,40,34,.95)}
 body.sz-s .card .cover-btn{font-size:9.5px;padding:1.5px 5px}
+
+#smbCopyDialog {
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 20px;
+  color: var(--fg);
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+#smbCopyDialog::backdrop { background: rgb(0 0 0 / 65%); }
+#smbCopyForm { display: grid; gap: 10px; }
+#smbCopyForm :is(h2, p, ul) { margin: 0; }
+#smbCopyForm p { color: var(--fg2); overflow-wrap: anywhere; white-space: pre-line; }
+#smbCopyForm :is(input[type=text], select) {
+  min-width: 0;
+  padding: 8px;
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+#smbCopyProgress { width: 100%; }
+#smbCopyIssues { max-height: 140px; overflow: auto; overflow-wrap: anywhere; padding-left: 20px; }
+.smb-copy-actions { display: flex; justify-content: flex-end; gap: 8px; }

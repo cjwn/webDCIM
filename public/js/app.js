@@ -426,6 +426,8 @@ function renderHeader() {
     rp.title = '尚未设置照片库目录，点击选择';
     document.title = '照片库总览';
   }
+  $('#btnSmbCopy').hidden = STATE.isLocal !== true || isDelReq ||
+    !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   const openBtn = $('#btnOpenFolder');
   if (openBtn) openBtn.textContent = `📂 在${fileManagerName()}中打开`;
   const lanEl = $('#lanUrl');
