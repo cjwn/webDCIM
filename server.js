@@ -23,6 +23,7 @@ const { spawn } = require('child_process');
 const { moveToTrash, restoreFromTrash, ensureWinTrashBin } = require('./lib/trash');
 const { createRawDev } = require('./lib/rawdev');
 const { createSharpnessService } = require('./lib/sharpness');
+const { createDuplicatesService } = require('./lib/duplicates');
 
 // ---------------------------------------------------------------- 配置
 const IS_MAC = process.platform === 'darwin';
@@ -1396,6 +1397,26 @@ const sharpnessSvc = createSharpnessService({
   extractEmbeddedJpeg,
 });
 
+// 重复 / 相似照片筛选服务（两级漏斗：轻指纹聚类 + 按需 1:1 清晰度排序）
+const duplicatesSvc = createDuplicatesService({
+  IS_WIN,
+  CACHE_DIR,
+  PREV_DIR,
+  PREV_VERSION,
+  LIGHT_N,
+  sha1,
+  sameRoot,
+  kindOf,
+  baseOfRel,
+  resolveRel,
+  sharpLib,
+  extractEmbeddedJpeg,
+  makePreview,
+  sharpnessSvc,
+  isPreviewPaused: () => previewPaused,
+  logOp,
+});
+
 function runSipsToJpeg(absFile, outFile, maxPx, timeoutMs = 30000, signal = null) {
   return new Promise((resolve, reject) => {
     let stderr = '';
@@ -2124,6 +2145,7 @@ async function scanAll() {
   const totalBytes = state.folders.reduce((a, f) => a + f.bytes, 0);
   logOp('扫描', `完成: ${state.folders.length} 个文件夹 / ${totalFiles} 个文件 (${fmtLogBytes(totalBytes)}, ${(state.elapsedMs / 1000).toFixed(2)}s)${state.errors.length ? ` · 异常 ${state.errors.length} 项` : ''}`);
   saveCache(scanRoot, state.folders, state.elapsedMs);
+  duplicatesSvc.pruneMissingFromFolders(state.folders);
   trimPrevCache();
 }
 
@@ -2197,6 +2219,7 @@ async function switchRoot(newPath) {
   await loadAlbumCovers(ROOT);
   await loadDeleteRequests(ROOT);
   await loadRawEdits(ROOT);
+  await duplicatesSvc.loadCache(ROOT);
   const loaded = await loadCache(ROOT);
   setTimeout(scanAll, loaded ? 200 : 0);
   setTimeout(() => { warmMissingRawEditThumbs().catch(() => {}); }, 4000);
@@ -2383,6 +2406,7 @@ async function deleteRelFiles(rawRels) {
       invalidateRawLinearFile(t.abs);
       sharpnessSvc.invalidateFile(t.abs);
     }
+    duplicatesSvc.invalidateRels(new Set(gone.map((t) => t.rel)));
   }
   if (stillThere.length || trashErr) {
     const errMsg = String((trashErr && trashErr.message) || trashErr || '部分文件未能移入回收站');
@@ -3108,11 +3132,49 @@ async function handle(req, res) {
     return sendJson(res, { ok: true, paused: false }, req);
   }
 
+  // 重复 / 相似照片筛选（按文件夹启动任务、轮询进度、取消任务）
+  if (p === '/api/duplicates/start' && req.method === 'POST') {
+    if (!ROOT) return sendJson(res, { ok: false, error: '未设置照片库目录' }, req);
+    try {
+      const body = await readJsonBody(req);
+      const targetRel = typeof body.rel === 'string' ? body.rel : '';
+      const level = typeof body.level === 'string' ? body.level : 'normal';
+      if (!isValidFolderRel(targetRel)) return sendJson(res, { ok: false, error: '非法文件夹标识' }, req);
+      const isLocal = isLocalRequest(req);
+      const rawFolder = state.folders.find((x) => x.rel === targetRel);
+      const f = rawFolder ? (isLocal ? rawFolder : filterFolderForRemote(rawFolder)) : null;
+      if (!f) return sendJson(res, { ok: false, error: '文件夹不存在或尚未扫描完成' }, req);
+      const snap = duplicatesSvc.startFolderJob(f, level);
+      return sendJson(res, snap, req);
+    } catch (e) {
+      return sendJson(res, { ok: false, error: String((e && e.message) || e) }, req);
+    }
+  }
+
+  if (p === '/api/duplicates/status' && req.method === 'GET') {
+    const jobId = url.searchParams.get('jobId') || '';
+    const snap = duplicatesSvc.getJobStatus(jobId);
+    if (!snap) return sendJson(res, { ok: false, error: '任务不存在或已过期' }, req);
+    return sendJson(res, snap, req);
+  }
+
+  if (p === '/api/duplicates/cancel' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const jobId = typeof body.jobId === 'string' ? body.jobId : '';
+      duplicatesSvc.cancelJob(jobId);
+      return sendJson(res, { ok: true }, req);
+    } catch (e) {
+      return sendJson(res, { ok: false, error: String((e && e.message) || e) }, req);
+    }
+  }
+
   if (p === '/api/cache/clear') {
     try { await fsp.rm(PREV_DIR, { recursive: true, force: true }); } catch {}
     clearRawLinearCache();
     rawBigCache.clear(); rawBigCacheBytes = 0;
-    logOp('缓存', '已清空缩略图与 RAW 显影缓存');
+    await duplicatesSvc.clearAllCaches();
+    logOp('缓存', '已清空缩略图、RAW 显影与重复筛选缓存');
     return sendJson(res, { ok: true }, req);
   }
 
@@ -3131,7 +3193,8 @@ async function handle(req, res) {
         }
       }
     } catch {}
-    return sendJson(res, { files, bytes, index: idx, cap: PREV_CAP_BYTES }, req);
+    const dup = await duplicatesSvc.getCacheStats();
+    return sendJson(res, { files, bytes, index: idx, cap: PREV_CAP_BYTES, dup }, req);
   }
 
   send(res, 404, 'not found');
@@ -3145,6 +3208,7 @@ async function handle(req, res) {
   await loadAlbumCovers(ROOT);
   await loadDeleteRequests(ROOT);
   await loadRawEdits(ROOT);
+  await duplicatesSvc.loadCache(ROOT);
   const loaded = await loadCache(ROOT);
 
   const server = http.createServer((req, res) => {

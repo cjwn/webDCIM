@@ -535,6 +535,7 @@ function syncLbCoverUI(g) {
 }
 
 function syncGridFavCard(base, on) {
+  if (typeof syncDupFavMark === 'function') syncDupFavMark(base);
   const groups = window._shownGroups || [];
   const idx = groups.findIndex((x) => x.base === base);
   if (idx < 0) return;
@@ -645,7 +646,7 @@ async function resumeThumbWork() {
   }
   thumbWorkPaused = false;
   try { await fetch('/api/preview/resume', { method: 'POST' }); } catch {}
-  if (currentFolder) renderGrid();
+  if (currentFolder && !(typeof dupMode !== 'undefined' && dupMode)) renderGrid();
 }
 
 // 关标签页 / 刷新 / 切走时立即解除暂停（心跳意外失败也安全）
@@ -675,7 +676,7 @@ function closeLightbox(updateHistory = true) {
     gridDirtyInLightbox = false;
     if (currentFolder && currentFolder.isFavorites && typeof updateFavoritesDetailMeta === 'function') updateFavoritesDetailMeta();
     else if (currentFolder && currentFolder.isDeleteRequests && typeof updateDeleteRequestsDetailMeta === 'function') updateDeleteRequestsDetailMeta();
-    if (currentFolder) renderGrid();
+    if (currentFolder && !(typeof dupMode !== 'undefined' && dupMode)) renderGrid();
   }
   resumeThumbWork();
   if (!updateHistory) return;

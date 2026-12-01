@@ -82,6 +82,7 @@
       <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
         <button id="btnRejectAllDelReq" style="display:none" title="取消全部删除申请，照片将重新对远程可见">↩ 全部保留</button>
         <button id="btnApproveAllDelReq" class="btn-danger" style="display:none" title="将所有申请删除的文件一键移入回收站">🗑 一键删除全部</button>
+        <button id="btnDupFilter" class="btn-dup" style="display:none" title="筛选本文件夹中的重复 / 连拍相似照片，并用清晰度评分把最清晰的排在最前面">📑 重复照片筛选</button>
         <button id="btnOpenFolder">📂 在资源管理器中打开</button>
       </span>
     </div>
@@ -108,6 +109,32 @@
         <button data-s="xl">特大</button>
       </div>
       <span style="color:var(--fg3);font-size:12px" id="gridHint"></span>
+    </div>
+    <div id="dupPanel" class="dup-panel" style="display:none">
+      <div class="dup-bar">
+        <div class="dup-bar-left">
+          <span class="dup-title">📑 重复照片筛选</span>
+          <div class="seg" id="dupLevelSeg" title="切换相似度严格程度（复用指纹缓存，即时重聚）">
+            <button data-lv="strict">严格</button>
+            <button data-lv="normal" class="active">标准</button>
+            <button data-lv="loose">宽松</button>
+          </div>
+          <div class="seg" id="dupSortSeg" title="相似组内的照片排列方式">
+            <button data-ds="sharp" class="active">清晰度优先</button>
+            <button data-ds="name">拍摄顺序</button>
+          </div>
+        </div>
+        <div class="dup-bar-right">
+          <span class="dup-summary" id="dupSummary"></span>
+          <button id="btnDupCancel" style="display:none">取消分析</button>
+          <button id="btnDupExit">✕ 退出筛选</button>
+        </div>
+      </div>
+      <div class="dup-prog" id="dupProg" style="display:none">
+        <div class="dup-prog-bar"><i id="dupProgFill" style="width:0%"></i></div>
+        <div class="dup-prog-text" id="dupProgText">准备中…</div>
+      </div>
+      <div id="dupGroups" class="dup-groups"></div>
     </div>
     <div class="grid" id="grid"></div>
   </div>
@@ -356,6 +383,7 @@
 <script src="/js/lightbox.js" defer></script>
 <script src="/js/sharpness.js" defer></script>
 <script src="/js/rawdev.js" defer></script>
+<script src="/js/duplicates.js" defer></script>
 <script src="/js/modals.js" defer></script>
 </body>
 </html>
