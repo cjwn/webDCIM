@@ -109,14 +109,15 @@ function syncGridEditCard(base, edit) {
   const idx = groups.findIndex((x) => x.base === base);
   if (idx >= 0) {
     const g = groups[idx];
-    const card = document.querySelector(`#grid .card[data-i="${idx}"]`);
+    const inDup = typeof dupMode !== 'undefined' && dupMode;
+    const card = document.querySelector(`${inDup ? '#dupGroups' : '#grid'} .card[data-i="${idx}"]`);
     if (card) {
       let mark = card.querySelector('.edit-mark');
       if (edit) {
         const tip = '已调色：' + formatRawEditSummary(edit);
         if (!mark) {
           mark = document.createElement('span');
-          mark.className = 'edit-mark';
+          mark.className = inDup ? 'edit-mark dup-edit-mark' : 'edit-mark';
           mark.innerHTML = EDIT_MARK_SVG;
           card.appendChild(mark);
         }
@@ -184,6 +185,7 @@ function syncGridCoverButtons() {
     btn.textContent = isCov ? '✓ 当前封面' : '设为封面';
     btn.title = isCov ? '当前相册封面' : '设为相册封面';
   });
+  if (typeof syncDupCoverButtons === 'function') syncDupCoverButtons();
 }
 function syncOverviewFolderCover(folderRel, coverRel, coverKind) {
   const row = document.querySelector(`#overview .row[data-rel="${CSS.escape(folderRel)}"]`);
@@ -330,7 +332,7 @@ function setThumbMode(m) {
     [...seg.children].forEach((b) => b.classList.toggle('active', b.dataset.t === m));
   }
   render();
-  if (currentFolder) renderGrid();
+  if (currentFolder && !(typeof dupMode !== 'undefined' && dupMode)) renderGrid();
 }
 for (const id of ['#thumbSeg', '#thumbSeg2']) {
   $(id).addEventListener('click', (e) => {
@@ -817,10 +819,11 @@ $('#btnRescan').addEventListener('click', async () => {
 
 $('#btnCache').addEventListener('click', async () => {
   const s = await (await fetch('/api/cache/stats')).json();
-  const msg = `缩略图缓存：${fmtNum(s.files)} 个文件，${fmtSize(s.bytes)}\n索引缓存：${fmtSize(s.index)}\n上限：${fmtSize(s.cap)}\n\n确定清空缩略图缓存吗？（下次浏览会重新生成）`;
+  const dupLine = s.dup ? `\n重复筛选缓存：${fmtNum(s.dup.entries)} 条，${fmtSize(s.dup.bytes)}` : '';
+  const msg = `缩略图缓存：${fmtNum(s.files)} 个文件，${fmtSize(s.bytes)}\n索引缓存：${fmtSize(s.index)}${dupLine}\n上限：${fmtSize(s.cap)}\n\n确定清空缓存吗？（下次浏览/筛选会重新生成）`;
   if (!confirm(msg)) return;
   await fetch('/api/cache/clear');
-  toast('缩略图缓存已清空');
+  toast('缓存已清空');
 });
 
 // ---------------------------------------------------------------- 文件夹详情
@@ -904,6 +907,7 @@ async function openFolder(rel, opts = {}) {
       ? { rel: DEL_REQ_FOLDER_REL, name: '删除申请', isDeleteRequests: true }
       : STATE.folders.find((x) => x.rel === rel));
   if (!f) return;
+  if (typeof exitDupMode === 'function') exitDupMode({ restoreGrid: false });
   currentFolder = f;
   favDirtyInDetail = false;
   $('#detail').classList.add('show');
@@ -914,6 +918,8 @@ async function openFolder(rel, opts = {}) {
   }
   const openBtn = $('#btnOpenFolder');
   if (openBtn) openBtn.style.display = isVirt ? 'none' : '';
+  const dupBtn = $('#btnDupFilter');
+  if (dupBtn) dupBtn.style.display = isVirt ? 'none' : '';
   const approveBtn = $('#btnApproveAllDelReq');
   if (approveBtn) approveBtn.style.display = 'none';
   const rejectBtn = $('#btnRejectAllDelReq');
@@ -1302,6 +1308,7 @@ function abortGridDownloads() {
 }
 
 function closeDetail(updateHistory = true) {
+  if (typeof exitDupMode === 'function') exitDupMode({ restoreGrid: false });
   const aliasInp = $('#dAlias');
   if (aliasInp && document.activeElement === aliasInp) {
     saveCurrentFolderAlias();

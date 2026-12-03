@@ -248,7 +248,11 @@ function rollbackDeletedRows(rows, folderRel, restoreFavBases) {
   if (currentFolder && currentFolder.isFavorites) updateFavoritesDetailMeta();
   else if (currentFolder && currentFolder.isDeleteRequests) updateDeleteRequestsDetailMeta();
   gridDirtyInLightbox = false;
-  renderGrid();
+  if (typeof dupMode !== 'undefined' && dupMode && typeof onDupFilesRestored === 'function') {
+    onDupFilesRestored();
+  } else {
+    renderGrid();
+  }
   if (lbOpen && activeBase) {
     const nextIdx = (window._shownGroups || []).findIndex((x) => x.base === activeBase);
     if (nextIdx >= 0) lbIndex = nextIdx;
@@ -347,8 +351,13 @@ function execDeleteRels(rels, groupKeyBefore) {
     }
   }
   const lbOpen = $('#lb').classList.contains('show');
+  const inDup = typeof dupMode !== 'undefined' && dupMode;
   const prevIdx = lbIndex;
-  if (lbOpen) {
+  if (inDup) {
+    currentGroups = pruneDeletedFromGroups(currentGroups, delSet);
+    gridDirtyInLightbox = false;
+    if (typeof onDupFilesDeleted === 'function') onDupFilesDeleted();
+  } else if (lbOpen) {
     // 灯箱内删除：增量更新分组并精准移除对应卡片 DOM，不重排全部文件也不整页重建网格
     const prevShown = window._shownGroups || [];
     currentGroups = pruneDeletedFromGroups(currentGroups, delSet);
@@ -363,15 +372,17 @@ function execDeleteRels(rels, groupKeyBefore) {
     renderGrid();
   }
 
-  const groups = window._shownGroups || [];
-  if (!groups.length) {
-    closeLightbox();
-  } else {
-    const sameIdx = groups.findIndex((x) => x.base === groupKeyBefore);
-    const nextIdx = sameIdx >= 0
-      ? sameIdx
-      : (lbLastDir < 0 ? Math.max(0, prevIdx - 1) : Math.min(prevIdx, groups.length - 1));
-    openLightbox(nextIdx, { mode: 'replace' });
+  if (lbOpen) {
+    const groups = window._shownGroups || [];
+    if (!groups.length) {
+      closeLightbox();
+    } else {
+      const sameIdx = groups.findIndex((x) => x.base === groupKeyBefore);
+      const nextIdx = sameIdx >= 0
+        ? sameIdx
+        : (lbLastDir < 0 ? Math.max(0, prevIdx - 1) : Math.min(prevIdx, groups.length - 1));
+      openLightbox(nextIdx, { mode: 'replace' });
+    }
   }
   if (!isRequest) lastLocalDeleteAt = Date.now();
   const undoKey = STATE.platform === 'darwin' ? '⌘Z' : 'Ctrl+Z';
@@ -416,7 +427,11 @@ async function undoLastDelete() {
           currentFiles = [...currentFiles, ...toAdd].sort((a, b) => a[0].localeCompare(b[0]));
           currentGroups = groupFiles(currentFiles);
           if (currentFolder.isFavorites) updateFavoritesDetailMeta();
-          renderGrid();
+          if (typeof dupMode !== 'undefined' && dupMode && typeof onDupFilesRestored === 'function') {
+            onDupFilesRestored();
+          } else {
+            renderGrid();
+          }
         }
         if ($('#lb').classList.contains('show') && d.base) {
           const idx = (window._shownGroups || []).findIndex((x) => x.base === d.base);
@@ -787,7 +802,11 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape' && $('#detail').classList.contains('show')) {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
-    closeDetail();
+    if (typeof dupMode !== 'undefined' && dupMode && typeof exitDupMode === 'function') {
+      exitDupMode();
+    } else {
+      closeDetail();
+    }
   }
 });
 
