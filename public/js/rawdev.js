@@ -15,6 +15,7 @@ let pendingRawEditSave = null; // { base, rel, ev, sh, hl, temp, tint, skin, whi
 const RAW_UNDO_MAX = 50;
 let rawUndoStack = [];
 let rawCommittedParams = { ev: 0, sh: 0, hl: 0, temp: 0, tint: 0, skin: 0, whiten: 0, rosy: 0 };
+let copiedRawParams = null;
 
 function currentRawParams() {
   return {
@@ -673,6 +674,46 @@ $('#btnRawReset').addEventListener('click', () => {
   applyRawDevPreview();
   toast('已重置为原图');
 });
+
+function copyRawParams() {
+  const g = (window._shownGroups || [])[lbIndex];
+  if (!g || !g.items.some((item) => item.kind === 'raw')) {
+    toast('当前照片没有 RAW 文件');
+    return;
+  }
+  const params = currentRawParams();
+  if (sameRawParams(params, null)) {
+    toast('当前照片没有可提取的 RAW 调整');
+    return;
+  }
+  copiedRawParams = params;
+  try { localStorage.setItem('copiedRawParams', JSON.stringify(params)); } catch {}
+  toast('已提取 RAW 调整，按 V 应用');
+}
+
+function pasteRawParams() {
+  const g = (window._shownGroups || [])[lbIndex];
+  if (!g || !g.items.some((item) => item.kind === 'raw')) {
+    toast('当前照片没有 RAW 文件');
+    return;
+  }
+  let params = copiedRawParams;
+  try { params = JSON.parse(localStorage.getItem('copiedRawParams')) || params; } catch {}
+  if (sameRawParams(params, null)) {
+    toast('请先在已调整的照片上按 C 提取 RAW 参数');
+    return;
+  }
+  if (sameRawParams(params, currentRawParams()) && !rawCompareOrig) {
+    toast('当前照片已使用这组 RAW 参数');
+    return;
+  }
+  rawCompareOrig = false;
+  rawWbToken++;
+  rawWbBusy = false;
+  setWbPickMode(false);
+  applyRawParamsToVars(params);
+  applyRawDevPreview();
+}
 
 function toggleLastRawPreset() {
   if (!lastRawPreset) return;
