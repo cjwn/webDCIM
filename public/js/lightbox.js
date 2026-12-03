@@ -300,7 +300,10 @@ async function openLightbox(i, opts = {}) {
 
   if (isVideo) {
     const v = document.createElement('video');
-    v.src = '/api/play?rel=' + enc(g.videos[0]);   // 非 faststart 的会在服务端无损 remux 一次
+    const src = '/api/play?rel=' + enc(g.videos[0]);
+    const compatibilityButton = $('#videoCompatible');
+    let compatible = false;
+    let resumeTime = 0;
     v.controls = true; v.autoplay = true; v.playsInline = true;
     v.defaultMuted = lbVideoMuted;
     v.muted = lbVideoMuted;
@@ -326,18 +329,46 @@ async function openLightbox(i, opts = {}) {
       // 视频有画面之后再撤掉垫底的旧图
       requestAnimationFrame(() => requestAnimationFrame(() => { if (isAlive()) lbKeepOnly(null); }));
     };
-    v.addEventListener('loadeddata', vDone, { once: true });
+    const switchVideoSource = (useCompatible) => {
+      if (!isAlive()) return;
+      if (lbVideoTimer) { clearTimeout(lbVideoTimer); lbVideoTimer = null; }
+      $('#lbVErr')?.remove();
+      resumeTime = v.currentTime || resumeTime;
+      compatible = useCompatible;
+      lbLoading = true;
+      lbSpinner(true);
+      if (compatibilityButton) {
+        compatibilityButton.textContent = compatible ? '兼容版加载中…（切回原片）' : '兼容播放';
+      }
+      v.src = compatible ? src + '&compatible=1' : src;
+      if (!compatible) {
+        lbVideoTimer = setTimeout(() => {
+          if (v.readyState < 2) switchVideoSource(true);
+        }, 30000);
+      }
+    };
+    if (compatibilityButton) compatibilityButton.onclick = () => switchVideoSource(!compatible);
+    v.addEventListener('loadedmetadata', () => {
+      if (!isAlive() || !resumeTime) return;
+      v.currentTime = Math.min(resumeTime, v.duration);
+      resumeTime = 0;
+    });
+    v.addEventListener('loadeddata', () => {
+      if (!isAlive()) return;
+      if (compatible && compatibilityButton) compatibilityButton.textContent = '切回原片';
+      vDone();
+    });
     v.addEventListener('error', () => {
       if (!isAlive()) return;
+      if (!compatible) {
+        switchVideoSource(true);
+        return;
+      }
+      if (compatibilityButton) compatibilityButton.textContent = '切回原片';
       vDone();
       lbShowVideoError(g, v);
-    }, { once: true });
-    // 兜底：30 秒还没画面，也提示用户（半截文件、moov 损坏等）
-    lbVideoTimer = setTimeout(() => {
-      lbVideoTimer = null;
-      if (!isAlive()) return;
-      if (v.readyState < 2) { lbSpinner(false); lbLoading = false; lbShowVideoError(g, v); }
-    }, 30000);
+    });
+    switchVideoSource(false);
   } else {
     const img = document.createElement('img');
     img.dataset.pending = '1';

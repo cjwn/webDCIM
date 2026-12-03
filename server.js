@@ -1439,12 +1439,12 @@ function runSipsToJpeg(absFile, outFile, maxPx, timeoutMs = 30000, signal = null
   });
 }
 
-function runFfmpeg(args, timeoutMs = 30000, signal = null) {
+function runFfmpeg(args, timeoutMs = 30000, signal = null, { pauseWithPreviews = true } = {}) {
   return new Promise((resolve, reject) => {
     let stderr = '';
     // stdin/stdout 必须隔离：ffmpeg 若继承控制台会把终端切到鼠标输入模式（鼠标一动就吐乱码）
     const p = spawn(FFMPEG, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-    activeChildren.add(p);
+    if (pauseWithPreviews) activeChildren.add(p);
     const onAbort = () => { try { p.kill('SIGKILL'); } catch {} reject(new Error('aborted')); };
     if (signal) {
       if (signal.aborted) { try { p.kill('SIGKILL'); } catch {} return reject(new Error('aborted')); }
@@ -1857,10 +1857,13 @@ async function isFaststart(abs) {
 }
 
 const playJobs = new Map();
-/** 把非 faststart 的视频 remux 一份到缓存（-c copy，不重编码，画质无损） */
-async function ensureFaststart(abs, rel) {
+const gateCompatibleVideo = limiter(1);
+/** 缓存无损重封装或 H.264 兼容版。 */
+async function ensurePlaybackFile(abs, rel, compatible = false) {
   const st = await fsp.stat(abs);
-  const key = sha1(`${rel}|${st.size}|${Math.round(st.mtimeMs)}|fs`);
+  const key = sha1(compatible
+    ? `${abs}|${st.size}|${st.mtimeMs}|h264-v1`
+    : `${rel}|${st.size}|${Math.round(st.mtimeMs)}|fs`);
   const out = path.join(PLAY_DIR, key + '.mp4');
   try { await fsp.access(out); return out; } catch {}
   if (playJobs.has(out)) return playJobs.get(out);
@@ -1869,15 +1872,23 @@ async function ensureFaststart(abs, rel) {
     await fsp.mkdir(PLAY_DIR, { recursive: true });
     const tmp = out.replace(/.mp4$/, '.part.mp4');
     try {
-      // -c copy：只重排容器，不重编码，速度约等于磁盘拷贝
-      await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-y', '-i', abs,
-        '-c', 'copy', '-movflags', '+faststart', tmp], 20 * 60 * 1000);
+      const encode = () => runFfmpeg(['-hide_banner', '-loglevel', 'error', '-y',
+        ...(compatible ? ['-threads', '4'] : []), '-i', abs,
+        ...(compatible ? [
+          '-map', '0:V:0', '-map', '0:a:0?',
+          '-vf', "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+          '-fpsmax', '30', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
+          '-threads', '4', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '160k', '-ac', '2',
+        ] : ['-c', 'copy']), '-movflags', '+faststart', tmp],
+      20 * 60 * 1000, null, { pauseWithPreviews: false });
+      if (compatible) await gateCompatibleVideo(encode);
+      else await encode();
       await fsp.rename(tmp, out);
       trimPlayCache();
       return out;
     } catch (e) {
       try { await fsp.unlink(tmp); } catch {}
-      console.error('  faststart remux 失败:', rel, e.message.slice(0, 160));
+      console.error('  视频播放缓存生成失败:', rel, e.message.slice(0, 160));
       return null;
     }
   })().finally(() => playJobs.delete(out));
@@ -1893,7 +1904,7 @@ async function trimPlayCache() {
     let total = 0;
     const entries = [];
     for (const n of names) {
-      if (n.endsWith('.part.mp4')) { try { await fsp.unlink(path.join(PLAY_DIR, n)); } catch {} continue; }
+      if (n.endsWith('.part.mp4')) continue;
       try {
         const st = await fsp.stat(path.join(PLAY_DIR, n));
         total += st.size;
@@ -2713,18 +2724,23 @@ async function handle(req, res) {
     return serveFile(req, res, abs);
   }
 
-  // 视频播放：非 faststart 的自动 remux 一份（-c copy，无损），否则浏览器要整份下载才能播
+  // 原片支持 Range。按需使用 H.264 兼容版或无损重封装。
   if (p === '/api/play') {
     const abs = resolveRel(rel);
     if (!abs) return send(res, 400, 'bad path');
     if (!VIDEO_EXT.has(extOf(abs))) return serveFile(req, res, abs);
+    if (url.searchParams.get('compatible') === '1') {
+      const out = await ensurePlaybackFile(abs, rel, true);
+      if (!out) return send(res, 503, 'video conversion failed');
+      return serveFile(req, res, out);
+    }
     // 默认直接给原文件：Range（含后缀范围）修好后，浏览器自己就能读末尾的 moov 播放
     if (url.searchParams.get('remux') !== '1') return serveFile(req, res, abs);
     try {
       const st2 = await fsp.stat(abs);
       if (st2.size > PLAY_CAP_BYTES) return serveFile(req, res, abs);   // 太大，别缓存
       if (await isFaststart(abs)) return serveFile(req, res, abs);
-      const out = await ensureFaststart(abs, rel);
+      const out = await ensurePlaybackFile(abs, rel);
       return serveFile(req, res, out || abs);
     } catch {
       return serveFile(req, res, abs);
