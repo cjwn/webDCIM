@@ -394,7 +394,8 @@ function applyRawDevPreview(opts = {}) {
     try { if (img.decode) await img.decode(); } catch {}
     if (!canvasEl.contains(img) || lbIndex !== myIdx) return;
     img.removeAttribute('data-pending');
-    lbReset(img);
+    const keepZoom = typeof lbCaptureZoomState === 'function' ? lbCaptureZoomState() : null;
+    lbReset(img, keepZoom);
     lbSpinner(false);
     lbLoading = false;
     requestAnimationFrame(() => requestAnimationFrame(() => {

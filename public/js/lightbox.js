@@ -289,9 +289,14 @@ async function openLightbox(i, opts = {}) {
   lbCurrentExif = null;
   lbCurrentPeakData = null;
   lbSharpToken++;
-  // 图片 → 图片：先留着旧图（不黑屏），新图加载好再替换
+  // 图片 → 图片：先留着旧图（不黑屏），新图加载好再替换；若当前处于放大态则记住倍率与视野中心
   const prevImg = (lbView && lbView.img && canvasEl && canvasEl.contains(lbView.img))
     ? lbView.img : null;
+  if (isVideo || !$('#lb').classList.contains('show')) {
+    lbSavedZoom = null;
+  } else if (!lbLoading && lbView) {
+    lbSavedZoom = lbCaptureZoomState();
+  }
   lbDropPending();
   if (!prevImg) clearStage();                 // 视频 / 第一张：清空画布
   if (prevImg) prevImg.classList.add('lb-stale');
@@ -388,7 +393,7 @@ async function openLightbox(i, opts = {}) {
       try { if (img.decode) await img.decode(); } catch {}
       if (!canvasEl.contains(img)) return;
       img.removeAttribute('data-pending');
-      lbReset(img);                    // 新图先就位并显形（压在旧图上面）
+      lbReset(img, lbSavedZoom);       // 新图先就位并显形（压在旧图上面；若切图前处于放大态则继承倍率与位置）
       lbSpinner(false);
       lbLoading = false;
       // 再等两帧确保新图真的画出来了，才把旧图移除 —— 彻底避免中间闪黑
@@ -695,6 +700,7 @@ function closeLightbox(updateHistory = true) {
   if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); }
   cancelLbPrefetch();
   clearStage();                  // 先停掉视频/释放解码器
+  lbSavedZoom = null;
   $('#lb').classList.remove('show');
   lbIndex = -1;
   lbLastDir = 1;
@@ -730,6 +736,7 @@ const LB_MAX_ZOOM = 4;      // 相对原图 100% 的最高 4 倍（= 400%）
 const IS_MAC = /Mac|iPhone|iPad|iPod/.test((navigator.platform || '') + ' ' + (navigator.userAgent || ''));
 
 let lbView = null;          // { img, nw, nh, scale, tx, ty }
+let lbSavedZoom = null;     // { zoomRatio, nx, ny } 切图时继承放大倍率与视野中心
 let lbLastDragAt = 0;    // 上一次真实拖拽结束的时间
 const lbJustDragged = () => Date.now() - lbLastDragAt < 350;
 let lbApplyQueued = false;
@@ -932,8 +939,24 @@ function lbZoomTo(scale, px, py) {
   $('#lbStage').classList.toggle('zoomed', ns > fit + 1e-4 || lbHasOverflow());
 }
 
-/** 初始化（图片 load 后调用）：按“适应屏幕”摆放 */
-function lbReset(img) {
+/** 捕获当前放大倍率（相对 fit）与画布中心对应的归一化图面坐标；未放大时返回 null */
+function lbCaptureZoomState() {
+  const v = lbView, c = lbCanvas();
+  if (!v || !c || v.atFit) return null;
+  const fit = lbFitScale();
+  if (v.scale <= fit + 1e-4) return null;
+  const cw = c.clientWidth || 1, ch = c.clientHeight || 1;
+  const w = v.nw * v.scale, h = v.nh * v.scale;
+  if (w <= 0 || h <= 0) return null;
+  return {
+    zoomRatio: v.scale / fit,
+    nx: Math.max(0, Math.min(1, ((cw / 2) - v.tx) / w)),
+    ny: Math.max(0, Math.min(1, ((ch / 2) - v.ty) / h)),
+  };
+}
+
+/** 初始化（图片 load 后调用）：默认按“适应屏幕”摆放；传入 savedZoom 时继承放大倍率与视野位置 */
+function lbReset(img, savedZoom = null) {
   if (!img || !img.naturalWidth) return;
   clearTimeout(lbSettleTimer);
   lbSettleTimer = null;
@@ -946,7 +969,20 @@ function lbReset(img) {
   img.style.touchAction = 'none';
   img.style.transition = 'none';
   lbView = { img, nw: img.naturalWidth, nh: img.naturalHeight, scale: 1, renderScale: 1, tx: 0, ty: 0, atFit: true };
-  lbView.scale = lbFitScale();
+  const fit = lbFitScale();
+  lbView.scale = fit;
+  if (savedZoom && savedZoom.zoomRatio > 1 + 1e-4) {
+    const targetScale = Math.max(fit, Math.min(LB_MAX_ZOOM, fit * savedZoom.zoomRatio));
+    if (targetScale > fit + 1e-4) {
+      const c = lbCanvas();
+      const cw = (c && c.clientWidth) || 0;
+      const ch = (c && c.clientHeight) || 0;
+      lbView.scale = targetScale;
+      lbView.atFit = false;
+      lbView.tx = (cw / 2) - savedZoom.nx * (lbView.nw * targetScale);
+      lbView.ty = (ch / 2) - savedZoom.ny * (lbView.nh * targetScale);
+    }
+  }
   // 按实际显示倍率设布局宽高（<= 1），避免 61MP 原图在适应屏幕时创建超大 GPU 分块合成层
   lbView.renderScale = Math.min(1, lbView.scale);
   img.style.width = (lbView.nw * lbView.renderScale) + 'px';
@@ -960,7 +996,7 @@ function lbReset(img) {
     const pk = $('#lbPeakCanvas');
     if (pk) pk.style.transition = '';
   }));
-  $('#lbStage').classList.toggle('zoomed', lbHasOverflow());   // 填充模式铺满时也允许拖动
+  $('#lbStage').classList.toggle('zoomed', !lbView.atFit || lbHasOverflow());   // 放大态或填充模式铺满时允许拖动
 }
 
 // ---------------- 鼠标：拖拽平移 / 点击切换 ----------------
@@ -1285,13 +1321,14 @@ $('#lbForceFull').addEventListener('click', (e) => {
   e.target.style.display = 'none';
   const nt = $('#qualityNote');
   if (nt) nt.textContent = '原图加载中…（仅本张）';
-  // 换源期间也显示转圈，加载完重新贴合
+  // 换源期间也显示转圈，加载完重新贴合（若当前已放大则保持放大倍率与视野中心）
+  const keepZoom = lbCaptureZoomState();
   lbLoading = true;
   lbSpinner(true);
   img.addEventListener('load', async () => {
     if (!img.naturalWidth) return;
     try { if (img.decode) await img.decode(); } catch {}
-    lbReset(img);
+    lbReset(img, keepZoom);
     lbSpinner(false);
     lbLoading = false;
     scheduleLbSharpness(img, g, false);

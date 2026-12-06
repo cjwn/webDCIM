@@ -186,7 +186,7 @@ function updateDupSummaryFromSnap() {
   }
   if (dupSnap.status === 'running') {
     el.textContent = activeGroups.length
-      ? `已发现 ${fmtNum(activeGroups.length)} 组（${fmtNum(dupPhotos)} 张）· 评估清晰度中…`
+      ? `${fmtNum(activeGroups.length)} 组 · ${fmtNum(dupPhotos)} 张 · 预计可精简 ${fmtNum(redundantPhotos)} 张 (${fmtSize(redundantBytes)}) · 评估清晰度中…`
       : `分析中（共 ${fmtNum(dupSnap.totalPhotos)} 张照片）…`;
     return;
   }
@@ -508,7 +508,7 @@ function handleDupSnapshot(snap) {
       setDupProgressUI(
         true,
         pct,
-        `已找到 ${fmtNum(snap.groupCount)} 组相似照片（${fmtNum(snap.dupPhotos)} 张），正在计算组内 1:1 清晰度 ${fmtNum(snap.sharpDone)} / ${fmtNum(snap.sharpTotal)}…`,
+        `已找到 ${fmtNum(snap.groupCount)} 组相似照片（${fmtNum(snap.dupPhotos)} 张，预计可精简 ${fmtNum(snap.redundantPhotos)} 张 · ${fmtSize(snap.redundantBytes)}），正在计算组内 1:1 清晰度 ${fmtNum(snap.sharpDone)} / ${fmtNum(snap.sharpTotal)}…`,
         true
       );
       if (!dupRenderedWhileRunning && Array.isArray(snap.groups) && snap.groups.length) {
