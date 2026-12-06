@@ -850,7 +850,7 @@ function renderFocusPeakingOverlay() {
 async function fetchServerSharpness(rel) {
   if (!rel) return null;
   try {
-    const r = await fetch('/api/sharpness?rel=' + enc(rel) + '&v=16');
+    const r = await fetch('/api/sharpness?rel=' + enc(rel) + '&v=17');
     if (!r.ok) return null;
     const d = await r.json();
     return (d && d.ok && d.sharpness) ? d.sharpness : null;
