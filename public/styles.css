@@ -242,11 +242,19 @@ body.sz-l .row .name .alias, body.sz-xl .row .name .alias{font-size:13px}
   display:none}
 #lbPeakCanvas.show{display:block}
 /* 清晰度指标 */
+.sharp-row{display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px}
 .sharp-badge{display:inline-flex;align-items:center;gap:5px;padding:1px 7px;border-radius:5px;
-  font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.45}
+  font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.45;
+  cursor:pointer;font-family:inherit;transition:filter .12s,box-shadow .12s}
+.sharp-badge:hover{filter:brightness(1.14)}
+.sharp-badge.debug-on{box-shadow:0 0 0 1.5px rgba(125,211,252,.85)}
 .sharp-badge.good{background:rgba(52,211,153,.14);color:#4ee6a8;border:1px solid rgba(52,211,153,.32)}
 .sharp-badge.mid{background:rgba(251,191,36,.14);color:#ffd166;border:1px solid rgba(251,191,36,.32)}
 .sharp-badge.bad{background:rgba(248,113,113,.15);color:#ff8585;border:1px solid rgba(248,113,113,.35)}
+.sharp-meta{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;
+  font-size:11px;font-variant-numeric:tabular-nums;line-height:1.45;
+  color:var(--fg2);background:rgba(255,255,255,.05);border:1px solid var(--line)}
+.sharp-meta.sharp-time{color:var(--fg3)}
 .sharp-sub{display:block;margin-top:3px;font-size:11px;color:var(--fg3);line-height:1.35}
 .peak-seg{width:100%;align-items:stretch}
 .peak-seg button{padding:5px 7px;font-size:12px;white-space:nowrap}

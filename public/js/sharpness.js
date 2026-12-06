@@ -26,6 +26,7 @@ let lbSharpEnabled = (() => {
 })();
 let focusPeakOn = false;
 let focusBoxOn = false;
+let sharpDebugOn = false;
 let focusPeakLevelIdx = (() => {
   try {
     const saved = localStorage.getItem('focusPeakLevel');
@@ -124,12 +125,15 @@ function renderLbSharpUI() {
   const cls = s.score >= 65 ? 'good' : (s.score >= 42 ? 'mid' : 'bad');
   const isFace = s.mode === 'face';
   const isAf = s.mode === 'af';
+  const isSalient = s.mode === 'salient';
   const notes = [];
   if (isFace && s.afPoint && s.afOnFace === false) {
     notes.push('对焦点未在面部');
   }
-  if (s.backFocus) {
-    notes.push(isAf ? `疑似跑焦（全图 ${s.bgScore}）` : (isFace ? `疑似跑焦（背景 ${s.bgScore}）` : `主体偏虚（边缘 ${s.bgScore}）`));
+  if (isAf && s.score < 60 && Number.isFinite(s.centerScore) && s.centerScore >= 65 && (s.centerScore - s.score) >= 18) {
+    notes.push(`对焦处偏软（中央 ${s.centerScore}）`);
+  } else if (s.backFocus) {
+    notes.push((isAf || isSalient) ? `疑似跑焦（全图 ${s.bgScore}）` : (isFace ? `疑似跑焦（背景 ${s.bgScore}）` : `主体偏虚（边缘 ${s.bgScore}）`));
   }
   if (s.motionSuspected) notes.push(`疑似${s.motionDir}手抖拖影`);
   if (s.score < 65) {
@@ -137,27 +141,42 @@ function renderLbSharpUI() {
     if (slow) notes.push(slow);
   }
   const totalTiles = s.totalTiles || (s.cols && s.rows ? s.cols * s.rows : 48);
+  const hasLap = Number.isFinite(s.lapVar);
+  const lapText = hasLap ? (s.lapVar >= 100 ? String(Math.round(s.lapVar)) : s.lapVar.toFixed(1)) : '';
+  const hasMs = Number.isFinite(s.ms);
+  const msText = hasMs ? (s.ms >= 1000 ? `${(s.ms / 1000).toFixed(1)}s` : `${Math.round(s.ms)}ms`) : '';
+  const lapTipPart = hasLap ? ` · 拉式方差 ${lapText}` : '';
   let tip;
+  const bgPart = Number.isFinite(s.bgScore) ? ` · 背景最锐 ${s.bgScore} 分` : ' · 已跳过全图网格';
   if (isFace) {
     const afLine = s.afPoint
       ? `\n机身对焦点（${s.afPoint.brand}）：${s.afOnFace ? '已落在面部' : '未落在面部'}`
       : '';
     tip = `YuNet 人脸眼部 1:1 各向同性锐度（${s.dims || ''}）\n` +
-      `眼带边缘宽 ${s.bestW}px（≤1.6 锐利 / ≥2.6 模糊）· 全图最锐 ${s.bgScore} 分${afLine}\n` +
-      `噪声估计 σ=${s.noiseSigma} · 耗时 ${s.ms}ms`;
+      `眼带边缘宽 ${s.bestW}px（≤1.6 锐利 / ≥2.6 模糊）${bgPart}${afLine}\n` +
+      `噪声估计 σ=${s.noiseSigma}${lapTipPart} · 耗时 ${s.ms}ms`;
   } else if (isAf) {
     tip = `机身对焦点 1:1 锐度（${s.afPoint ? s.afPoint.brand : 'AF'} · ${s.dims || ''}）\n` +
-      `对焦区边缘宽 ${s.bestW}px（≤1.45 锐利 / ≥1.95 模糊）· 全图最锐 ${s.bgScore} 分\n` +
-      `合焦区 ${s.sharpTiles}/${totalTiles} 块 · 噪声估计 σ=${s.noiseSigma} · 耗时 ${s.ms}ms`;
+      `对焦区边缘宽 ${s.bestW}px（≤1.45 锐利 / ≥1.95 模糊）${bgPart}\n` +
+      `噪声估计 σ=${s.noiseSigma}${lapTipPart} · 耗时 ${s.ms}ms`;
+  } else if (isSalient) {
+    tip = `视觉显著主体 1:1 锐度（RGB 最大通道 · 突出度 ${s.salientProminence || ''}× · ${s.dims || ''}）\n` +
+      `显著区边缘宽 ${s.bestW}px（≤1.6 锐利 / ≥2.5 模糊）${bgPart}\n` +
+      `噪声估计 σ=${s.noiseSigma}${lapTipPart} · 耗时 ${s.ms}ms`;
   } else {
     tip = `对比度无关边缘宽度（${s.src || '1:1'} · ${s.dims || ''}）\n` +
       `主体综合边缘宽 ${s.bestW}px（≤1.45 锐利 / ≥1.95 模糊）· 合焦区 ${s.sharpTiles}/${totalTiles} 块\n` +
-      `噪声估计 σ=${s.noiseSigma} · 耗时 ${s.ms}ms`;
+      `噪声估计 σ=${s.noiseSigma}${lapTipPart} · 耗时 ${s.ms}ms`;
   }
-  const badgePrefix = isFace ? '👤 ' : (isAf ? '⌖ ' : '');
+  const badgePrefix = isFace ? '👤 ' : (isAf ? '⌖ ' : (isSalient ? '✦ ' : ''));
+  const tipWithClick = tip + '\n\n点击可显示/隐藏采样区域与计算过程';
+  const metaHtml = (hasLap ? `<span class="sharp-meta" title="整图 1:1 拉普拉斯方差（独立于人脸/对焦点选区，同构图连拍越大越锐）">L ${escHtml(lapText)}</span>` : '') +
+    (hasMs ? `<span class="sharp-meta sharp-time" title="清晰度分析计算耗时">⏱ ${escHtml(msText)}</span>` : '');
   el.style.color = '';
-  el.innerHTML = `<span class="sharp-badge ${cls}" title="${escHtml(tip)}">${badgePrefix}${s.score} · ${s.grade}</span>` +
+  el.innerHTML = `<span class="sharp-row"><button type="button" class="sharp-badge ${cls}${sharpDebugOn ? ' debug-on' : ''}" id="btnSharpDebug" title="${escHtml(tipWithClick)}" aria-pressed="${sharpDebugOn ? 'true' : 'false'}">${badgePrefix}${s.score} · ${s.grade}</button>${metaHtml}</span>` +
     (notes.length ? `<span class="sharp-sub">${escHtml(notes.join(' · '))}</span>` : '');
+  const dbgBtn = $('#btnSharpDebug');
+  if (dbgBtn) dbgBtn.addEventListener('click', toggleSharpDebug);
 }
 
 /**
@@ -182,9 +201,14 @@ function measurePatchEdgeWidth(rgba, w, h) {
   }
 
   let nSum = 0, nCnt = 0;
+  let lapSum = 0, lapSqSum = 0, lapCnt = 0;
   for (let y = 2; y < h - 2; y += 2) {
     const r0 = (y - 1) * w, r1 = y * w, r2 = (y + 1) * w;
     for (let x = 2; x < w - 2; x += 2) {
+      const lap = 4 * gray[r1 + x] - gray[r1 + x - 1] - gray[r1 + x + 1] - gray[r0 + x] - gray[r2 + x];
+      lapSum += lap;
+      lapSqSum += lap * lap;
+      lapCnt++;
       const lum = sm[r1 + x];
       if (lum < 8 || lum > 248) continue;
       nSum += Math.abs(
@@ -196,6 +220,8 @@ function measurePatchEdgeWidth(rgba, w, h) {
     }
   }
   const noiseSigma = (nCnt > 16 ? nSum / nCnt : 0) * 0.2089;
+  const lapMean = lapCnt > 0 ? lapSum / lapCnt : 0;
+  const lapVar = lapCnt > 0 ? Math.max(0, lapSqSum / lapCnt - lapMean * lapMean) : 0;
 
   let minL = 255, maxL = 0;
   for (let i = 0; i < n; i += 4) {
@@ -272,7 +298,7 @@ function measurePatchEdgeWidth(rgba, w, h) {
   const p25 = widths[Math.floor(widths.length * 0.25)];
   const p25X = wx.length >= 8 ? wx[Math.floor(wx.length * 0.25)] : 0;
   const p25Y = wy.length >= 8 ? wy[Math.floor(wy.length * 0.25)] : 0;
-  return { cnt: widths.length, p25, p25X, p25Y, noiseSigma };
+  return { cnt: widths.length, p25, p25X, p25Y, noiseSigma, lapVar };
 }
 
 /**
@@ -310,16 +336,18 @@ function analyzeNativeImgLocal(img) {
 
   tiles.sort((a, b) => a.p25 - b.p25);
   const weights = [0.45, 0.35, 0.20];
-  let bestW = 9.9, wSum = 0, noiseSum = 0;
+  let bestW = 9.9, wSum = 0, noiseSum = 0, lapSum = 0;
   if (tiles.length) {
     bestW = 0;
     const kMax = Math.min(3, tiles.length);
     for (let k = 0; k < kMax; k++) {
       bestW += tiles[k].p25 * weights[k];
+      lapSum += (tiles[k].lapVar || 0) * weights[k];
       wSum += weights[k];
       noiseSum += tiles[k].noiseSigma;
     }
     bestW /= wSum;
+    lapSum /= wSum;
     noiseSum /= kMax;
   }
 
@@ -358,6 +386,7 @@ function analyzeNativeImgLocal(img) {
     score,
     grade,
     bestW: Math.round(effectiveW * 100) / 100,
+    lapVar: Math.round(lapSum * 10) / 10,
     noiseSigma: Math.round(noiseSum * 10) / 10,
     motionSuspected,
     motionDir,
@@ -442,11 +471,238 @@ function sampleTileWidthBilinear(meta, fx, fy) {
   return (w00 * (1 - dx) + w10 * dx) * (1 - dy) + (w01 * (1 - dx) + w11 * dx) * dy;
 }
 
+function drawSharpDebugOverlay(ctx, w, h, meta) {
+  if (!meta) return;
+  const cols = meta.cols || 0;
+  const rows = meta.rows || 0;
+  const tw = meta.tileWidths || [];
+  const topSet = new Set(meta.topTiles || []);
+  const unit = Math.max(1, w / 900);
+
+  // 1) 画出全图网格每个实际采样块（真实大小，直观暴露块与块之间的盲区）
+  if (cols && rows && tw.length === cols * rows) {
+    const pw = (meta.patchNormW ? meta.patchNormW * w : Math.min(w / cols, (w / cols) * 0.45));
+    const ph = (meta.patchNormH ? meta.patchNormH * h : Math.min(h / rows, (h / rows) * 0.45));
+
+    // 中心主体构图区（中间 72%）虚线参考框
+    ctx.save();
+    ctx.setLineDash([6 * unit, 4 * unit]);
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
+    ctx.lineWidth = Math.max(1, 1.2 * unit);
+    ctx.strokeRect(w * 0.14, h * 0.14, w * 0.72, h * 0.72);
+    ctx.restore();
+
+    const fontSize = Math.max(10, Math.round(11.5 * unit));
+    ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+    ctx.textBaseline = 'top';
+
+    const drawPatchBox = (nx, ny, val, isTop) => {
+      const x0 = Math.max(0, Math.min(w - pw, nx * w - pw / 2));
+      const y0 = Math.max(0, Math.min(h - ph, ny * h - ph / 2));
+      const skipped = val >= 9.0;
+
+      ctx.save();
+      if (skipped) {
+        ctx.setLineDash([3 * unit, 3 * unit]);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+        ctx.lineWidth = Math.max(0.8, 0.9 * unit);
+        ctx.strokeRect(x0, y0, pw, ph);
+      } else {
+        const col = val <= 1.50 ? '#4ee6a8' : (val <= 1.82 ? '#ffd166' : (val <= 2.40 ? '#fb923c' : '#f87171'));
+        if (isTop) {
+          ctx.fillStyle = val <= 1.82 ? 'rgba(78, 230, 168, 0.14)' : 'rgba(251, 146, 60, 0.16)';
+          ctx.fillRect(x0, y0, pw, ph);
+        }
+        ctx.strokeStyle = col;
+        ctx.lineWidth = isTop ? Math.max(2, 2.4 * unit) : Math.max(1, 1.1 * unit);
+        ctx.strokeRect(x0, y0, pw, ph);
+
+        const label = val.toFixed(2) + (isTop ? '★' : '');
+        const pad = 2 * unit;
+        const twPx = ctx.measureText(label).width;
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.68)';
+        ctx.fillRect(x0 + 1, y0 + 1, twPx + pad * 2, fontSize + pad);
+        ctx.fillStyle = col;
+        ctx.fillText(label, x0 + 1 + pad, y0 + 1 + pad * 0.4);
+      }
+      ctx.restore();
+    };
+
+    const gc = Array.isArray(meta.gridCoords) ? meta.gridCoords : null;
+    for (let r = 0; r < rows; r++) {
+      const defNy = (r + 0.5) / rows;
+      for (let c = 0; c < cols; c++) {
+        const defNx = (c + 0.5) / cols;
+        const idx = r * cols + c;
+        const pt = gc && gc[idx];
+        const nx = pt ? pt[0] : defNx;
+        const ny = pt ? pt[1] : defNy;
+        drawPatchBox(nx, ny, tw[idx], topSet.has(idx));
+      }
+    }
+    if (Array.isArray(meta.denseTiles)) {
+      for (const d of meta.denseTiles) {
+        drawPatchBox(d.nx, d.ny, d.w, !!d.isTop);
+      }
+    }
+  }
+
+  // 2) 人脸模式：标出全部检出人脸（未选中的用淡虚线）+ 选中人脸的实际 1:1 眼带采样区
+  if (Array.isArray(meta.faceBoxes) && meta.faceBoxes.length > 1) {
+    ctx.save();
+    ctx.setLineDash([4 * unit, 4 * unit]);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = Math.max(1, 1.2 * unit);
+    for (const fb of meta.faceBoxes) {
+      if (meta.faceBox && Math.abs(fb.x - meta.faceBox.x) < 0.005 && Math.abs(fb.y - meta.faceBox.y) < 0.005) continue;
+      ctx.strokeRect(fb.x * w, fb.y * h, fb.w * w, fb.h * h);
+    }
+    ctx.restore();
+  }
+  if (meta.eyeBox) {
+    const eb = meta.eyeBox;
+    const ex = eb.x * w, ey = eb.y * h, ew = eb.w * w, eh = eb.h * h;
+    ctx.save();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+    ctx.lineWidth = Math.max(2, 2.2 * unit);
+    ctx.fillRect(ex, ey, ew, eh);
+    ctx.strokeRect(ex, ey, ew, eh);
+    const fs = Math.max(11, Math.round(12 * unit));
+    ctx.font = `600 ${fs}px system-ui, -apple-system, sans-serif`;
+    const tag = `眼带采样 iso=${meta.bestW}px` + (meta.eyePx ? ` (X:${meta.eyePx}/Y:${meta.eyePy})` : '');
+    const twPx = ctx.measureText(tag).width;
+    const ty = Math.max(4, ey - fs - 6 * unit);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+    ctx.fillRect(ex, ty, twPx + 8 * unit, fs + 4 * unit);
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fillText(tag, ex + 4 * unit, ty + 2 * unit);
+    ctx.restore();
+  }
+
+  // 3) 对焦点模式或回退态：标出实际 1:1 AF 采样区
+  if (meta.afPatchBox) {
+    const ab = meta.afPatchBox;
+    const ax = ab.x * w, ay = ab.y * h, aw = ab.w * w, ah = ab.h * h;
+    const isFallback = !!meta.afFallbackReason;
+    ctx.save();
+    if (isFallback) ctx.setLineDash([5 * unit, 4 * unit]);
+    ctx.strokeStyle = isFallback ? '#fbbf24' : '#2dd4bf';
+    ctx.fillStyle = isFallback ? 'rgba(251, 191, 36, 0.12)' : 'rgba(45, 212, 191, 0.14)';
+    ctx.lineWidth = Math.max(2, 2.2 * unit);
+    ctx.fillRect(ax, ay, aw, ah);
+    ctx.strokeRect(ax, ay, aw, ah);
+    const fs = Math.max(11, Math.round(12 * unit));
+    ctx.font = `600 ${fs}px system-ui, -apple-system, sans-serif`;
+    const tag = isFallback
+      ? `AF采样区跳过：${meta.afFallbackReason}`
+      : `AF采样区 iso=${meta.bestW}px` + (meta.afPx ? ` (X:${meta.afPx}/Y:${meta.afPy})` : '');
+    const twPx = ctx.measureText(tag).width;
+    const ty = Math.max(4, ay - fs - 6 * unit);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.80)';
+    ctx.fillRect(ax, ty, twPx + 8 * unit, fs + 4 * unit);
+    ctx.fillStyle = isFallback ? '#fde68a' : '#5eead4';
+    ctx.fillText(tag, ax + 4 * unit, ty + 2 * unit);
+    ctx.restore();
+  }
+
+  // 3.5) 显著主体模式：用品红色框标出视觉显著热点采样区（如夜景招牌/高反差文字）
+  if (meta.salientBox) {
+    const sb = meta.salientBox;
+    const sx = sb.x * w, sy = sb.y * h, sw = sb.w * w, sh = sb.h * h;
+    ctx.save();
+    ctx.strokeStyle = '#e879f9';
+    ctx.fillStyle = 'rgba(232, 121, 249, 0.14)';
+    ctx.lineWidth = Math.max(2, 2.4 * unit);
+    ctx.fillRect(sx, sy, sw, sh);
+    ctx.strokeRect(sx, sy, sw, sh);
+    const fs = Math.max(11, Math.round(12 * unit));
+    ctx.font = `600 ${fs}px system-ui, -apple-system, sans-serif`;
+    const tag = `✦ 显著主体 iso=${meta.bestW}px` +
+      (meta.salientPx ? ` (X:${meta.salientPx}/Y:${meta.salientPy})` : '') +
+      (meta.salientProminence ? ` · 突出 ${meta.salientProminence}×` : '');
+    const twPx = ctx.measureText(tag).width;
+    const ty = Math.max(4, sy - fs - 6 * unit);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.82)';
+    ctx.fillRect(sx, ty, twPx + 8 * unit, fs + 4 * unit);
+    ctx.fillStyle = '#f0abfc';
+    ctx.fillText(tag, sx + 4 * unit, ty + 2 * unit);
+    ctx.restore();
+  }
+
+  // 4) 左上角紧凑计算过程浮层
+  const lines = [];
+  const modeName = meta.mode === 'face'
+    ? '👤 人脸眼部优先'
+    : (meta.mode === 'af'
+      ? `⌖ 机身对焦点 (${meta.afPoint ? meta.afPoint.brand : 'AF'})`
+      : (meta.mode === 'salient' ? `✦ 显著主体优先 (${meta.salientProminence || ''}×)` : '▦ 全图主体兜底'));
+  const totalBlocks = cols * rows + (Array.isArray(meta.denseTiles) ? meta.denseTiles.length : 0);
+  const validBlocks = tw.filter((v) => v < 9.0).length +
+    (Array.isArray(meta.denseTiles) ? meta.denseTiles.filter((d) => d.w < 9.0).length : 0);
+  const covPct = (meta.patchNormW && meta.patchNormH && totalBlocks)
+    ? Math.min(100, Math.round(meta.patchNormW * meta.patchNormH * totalBlocks * 100))
+    : null;
+  lines.push(`${modeName} · 得分 ${meta.score} (${meta.grade})${covPct !== null ? ` · 采样覆盖 ${covPct}%` : ''}`);
+  const cardBgPart = Number.isFinite(meta.bgScore) ? ` · 背景最锐 ${meta.bgScore} 分` : ' · 已短路跳过全图网格';
+  if (meta.mode === 'frame') {
+    const cPart = meta.centerW != null ? `中心Top3 ${meta.centerW}px (70%) + ` : '';
+    const gPart = meta.globalW != null ? `全图Top3 ${meta.globalW}px${meta.centerW != null ? ' (30%)' : ''}` : '';
+    const skipPart = Number.isFinite(meta.skippedFast) ? ` · 秒跳 ${meta.skippedFast}` : '';
+    lines.push(`${cPart}${gPart} → bestW ${meta.bestW}px · 有效 ${validBlocks}/${totalBlocks}${skipPart}`);
+  } else if (meta.mode === 'af') {
+    lines.push(`对焦区 iso ${meta.bestW}px → ${meta.score} 分${cardBgPart}`);
+  } else if (meta.mode === 'salient') {
+    lines.push(`显著区 iso ${meta.bestW}px → ${meta.score} 分${cardBgPart}`);
+  } else if (meta.mode === 'face') {
+    const pickText = meta.faceCount > 1
+      ? (meta.facePickBy === 'af-hit' ? ` · ${meta.faceCount}人/AF命中` : (meta.facePickBy === 'af-nearest' ? ` · ${meta.faceCount}人/离AF最近` : ` · ${meta.faceCount}人/主脸`))
+      : '';
+    lines.push(`眼带 iso ${meta.bestW}px → ${meta.score} 分${cardBgPart}${pickText}` +
+      (meta.afPoint ? ` · AF${meta.afOnFace ? '在面部' : '未在面部'}` : ''));
+  }
+  const extra = [];
+  if (meta.afFallbackReason) extra.push(meta.afFallbackReason);
+  if (Number.isFinite(meta.lapVar)) extra.push(`整图L=${meta.lapVar}`);
+  if (Number.isFinite(meta.noiseSigma)) extra.push(`σ=${meta.noiseSigma}`);
+  if (extra.length) lines.push(extra.join(' · '));
+  if (Number.isFinite(meta.sharpMs) || Number.isFinite(meta.lapMs) || Number.isFinite(meta.decodeMs)) {
+    const tParts = [];
+    if (Number.isFinite(meta.decodeMs)) tParts.push(`解码/人脸 ${meta.decodeMs}ms`);
+    if (Number.isFinite(meta.sharpMs)) tParts.push(`清晰度 ${meta.sharpMs}ms`);
+    if (Number.isFinite(meta.lapMs)) tParts.push(`L值 ${meta.lapMs}ms`);
+    lines.push(`耗时：${tParts.join(' · ')}（总 ${meta.ms}ms）`);
+  } else if (Number.isFinite(meta.ms)) {
+    lines.push(`总耗时：${meta.ms}ms`);
+  }
+
+  ctx.save();
+  const fs = Math.max(11, Math.round(12.5 * unit));
+  const lh = Math.round(fs * 1.42);
+  ctx.font = `500 ${fs}px system-ui, -apple-system, sans-serif`;
+  ctx.textBaseline = 'top';
+  let maxW = 0;
+  for (const s of lines) maxW = Math.max(maxW, ctx.measureText(s).width);
+  const bx = Math.round(12 * unit), by = Math.round(12 * unit);
+  const padX = Math.round(10 * unit), padY = Math.round(7 * unit);
+  ctx.fillStyle = 'rgba(10, 14, 20, 0.82)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+  ctx.lineWidth = Math.max(1, unit);
+  ctx.fillRect(bx, by, maxW + padX * 2, lines.length * lh + padY * 2 - Math.round(3 * unit));
+  ctx.strokeRect(bx, by, maxW + padX * 2, lines.length * lh + padY * 2 - Math.round(3 * unit));
+  lines.forEach((s, i) => {
+    ctx.fillStyle = i === 0 ? '#f8fafc' : '#cbd5e1';
+    ctx.fillText(s, bx + padX, by + padY + i * lh);
+  });
+  ctx.restore();
+}
+
 function renderFocusPeakingOverlay() {
   const meta = lbCurrentSharp;
   const wantPeak = !!(focusPeakOn && lbCurrentPeakData);
-  const wantBoxes = !!(focusBoxOn && meta && (meta.faceBox || meta.afPoint));
-  if ((!wantPeak && !wantBoxes) || !lbView) {
+  const wantBoxes = !!((focusBoxOn || sharpDebugOn) && meta && (meta.faceBox || meta.afPoint));
+  const wantDebug = !!(sharpDebugOn && meta);
+  if ((!wantPeak && !wantBoxes && !wantDebug) || !lbView) {
     lbHidePeakCanvas();
     return;
   }
@@ -464,7 +720,8 @@ function renderFocusPeakingOverlay() {
     h = lbCurrentPeakData.h;
   } else {
     const nw = lbView.nw || 800, nh = lbView.nh || 600;
-    const sc = Math.min(1, PEAK_MAP_DIM / Math.max(nw, nh));
+    const maxDim = wantDebug ? 1200 : PEAK_MAP_DIM;
+    const sc = Math.min(1, maxDim / Math.max(nw, nh));
     w = Math.max(16, Math.round(nw * sc));
     h = Math.max(16, Math.round(nh * sc));
   }
@@ -578,6 +835,10 @@ function renderFocusPeakingOverlay() {
     ctx.stroke();
   }
 
+  if (wantDebug) {
+    drawSharpDebugOverlay(ctx, w, h, meta);
+  }
+
   lbSyncPeakBox();
   pk.classList.add('show');
   lbApply();
@@ -589,7 +850,7 @@ function renderFocusPeakingOverlay() {
 async function fetchServerSharpness(rel) {
   if (!rel) return null;
   try {
-    const r = await fetch('/api/sharpness?rel=' + enc(rel) + '&v=6');
+    const r = await fetch('/api/sharpness?rel=' + enc(rel) + '&v=16');
     if (!r.ok) return null;
     const d = await r.json();
     return (d && d.ok && d.sharpness) ? d.sharpness : null;
@@ -600,13 +861,13 @@ async function fetchServerSharpness(rel) {
 
 function scheduleLbSharpness(img, g, isClipOverlay) {
   if (!img || !g || isVideoGroup(g)) return;
-  if (!lbSharpEnabled && !focusPeakOn && !focusBoxOn) {
+  if (!lbSharpEnabled && !focusPeakOn && !focusBoxOn && !sharpDebugOn) {
     renderLbSharpUI();
     return;
   }
   if (isClipOverlay) {
     if (lbCurrentSharp) renderLbSharpUI();
-    if ((focusPeakOn && lbCurrentPeakData) || (focusBoxOn && lbCurrentSharp)) {
+    if ((focusPeakOn && lbCurrentPeakData) || ((focusBoxOn || sharpDebugOn) && lbCurrentSharp)) {
       renderFocusPeakingOverlay();
     }
     return;
@@ -627,7 +888,7 @@ function scheduleLbSharpness(img, g, isClipOverlay) {
     lbSharpCache.set(targetRel, meta);
     if (lbSharpCache.size > 300) lbSharpCache.delete(lbSharpCache.keys().next().value);
     renderLbSharpUI();
-    if (focusPeakOn || focusBoxOn) {
+    if (focusPeakOn || focusBoxOn || sharpDebugOn) {
       if (focusPeakOn && !lbCurrentPeakData && lbView && lbView.img === img) {
         lbCurrentPeakData = buildPeakCrispMap(img);
       }
@@ -700,7 +961,8 @@ function toggleFocusPeaking() {
   focusBoxOn = next;
   syncPeakUI();
   if (!next) {
-    lbHidePeakCanvas();
+    if (sharpDebugOn && lbCurrentSharp) renderFocusPeakingOverlay();
+    else lbHidePeakCanvas();
     return;
   }
   if (rawClip && !lbCurrentPeakData) {
@@ -719,13 +981,30 @@ function toggleFocusPeaking() {
   }
 }
 
+function toggleSharpDebug() {
+  const g = (window._shownGroups || [])[lbIndex];
+  if (!g || isVideoGroup(g)) return;
+  sharpDebugOn = !sharpDebugOn;
+  renderLbSharpUI();
+  if (!sharpDebugOn) {
+    if ((focusPeakOn && lbCurrentPeakData) || (focusBoxOn && lbCurrentSharp)) renderFocusPeakingOverlay();
+    else lbHidePeakCanvas();
+    return;
+  }
+  if (lbCurrentSharp) {
+    renderFocusPeakingOverlay();
+  } else if (lbView && lbView.img) {
+    scheduleLbSharpness(lbView.img, g, false);
+  }
+}
+
 function toggleFocusBox() {
   const g = (window._shownGroups || [])[lbIndex];
   if (!g || isVideoGroup(g)) return;
   focusBoxOn = !focusBoxOn;
   syncPeakUI();
   if (!focusBoxOn) {
-    if (focusPeakOn && lbCurrentPeakData) renderFocusPeakingOverlay();
+    if ((focusPeakOn && lbCurrentPeakData) || (sharpDebugOn && lbCurrentSharp)) renderFocusPeakingOverlay();
     else lbHidePeakCanvas();
     return;
   }
