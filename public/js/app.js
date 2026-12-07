@@ -353,6 +353,21 @@ function setBigQuality(q) {
   localStorage.setItem('bigQuality', bigQuality);
   if ($('#lb').classList.contains('show') && lbIndex >= 0) openLightbox(lbIndex, { mode: 'none' });
 }
+// 同名多格式（JPG / HEIF / RAW）优先显示的格式偏好：'' = 自动（默认优先 JPG），'jpg' | 'heif' | 'raw'
+let bigFormatPref = (() => {
+  try {
+    const v = localStorage.getItem('bigFormatPref') || '';
+    return (v === 'jpg' || v === 'heif' || v === 'raw') ? v : '';
+  } catch { return ''; }
+})();
+function setBigFormatPref(fmt) {
+  bigFormatPref = (fmt === 'jpg' || fmt === 'heif' || fmt === 'raw') ? fmt : '';
+  try {
+    if (bigFormatPref) localStorage.setItem('bigFormatPref', bigFormatPref);
+    else localStorage.removeItem('bigFormatPref');
+  } catch {}
+  if ($('#lb').classList.contains('show') && lbIndex >= 0) openLightbox(lbIndex, { mode: 'none' });
+}
 const SIZE_CLASS = { s: 'sz-s', m: 'sz-m', l: 'sz-l', xl: 'sz-xl' };
 function setThumbSize(s) {
   thumbSize = SIZE_CLASS[s] ? s : 'l';

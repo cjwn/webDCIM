@@ -362,9 +362,15 @@ function applyRawDevPreview(opts = {}) {
 
   const nt = $('#qualityNote');
   const showOrig = isCompare || (!ev && !sh && !hl && !temp && !tint && !skin && !whiten && !rosy && !clip);
+  const origDisp = (typeof resolveBigDisplay === 'function')
+    ? resolveBigDisplay(g, { ignoreSavedEdit: true })
+    : { src: bigSrcFor(g), kind: '' };
   const targetSrc = showOrig
-    ? bigSrcFor(g)
+    ? origDisp.src
     : rawDevUrlFor(raw.rel, { ev, sh, hl, temp, tint, skin, whiten, rosy }, clip);
+  if (typeof syncFormatSegActive === 'function') {
+    syncFormatSegActive(showOrig ? origDisp.kind : 'raw');
+  }
 
   if (shouldPersist) {
     const isZero = !ev && !sh && !hl && !temp && !tint && !skin && !whiten && !rosy;

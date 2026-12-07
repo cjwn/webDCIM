@@ -165,9 +165,12 @@
       <button id="lbDelete" class="btn-danger" style="display:none" title="移入系统废纸篓（可恢复）">🗑 删除</button>
       <button id="lbCancelDelReq" style="display:none" title="取消此照片的删除申请，保留原文件并恢复远程可见">↩ 保留</button>
     </div>
-    <div class="seg" id="qualitySeg" style="margin-top:14px">
-      <button data-q="preview">高清预览 2048</button>
-      <button data-q="full">原图</button>
+    <div class="quality-box" id="qualityBox" style="margin-top:14px;display:none">
+      <div class="seg" id="qualitySeg">
+        <button data-q="preview">高清预览 2048</button>
+        <button data-q="full">原图</button>
+      </div>
+      <div class="seg format-seg" id="formatSeg" style="display:none"></div>
     </div>
     <div id="qualityNote" style="margin-top:6px;color:var(--fg3);font-size:11px"></div>
     <div id="videoMuteWrap" style="margin-top:14px;display:none">

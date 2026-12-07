@@ -112,25 +112,63 @@ function clearStage() {
 function isVideoGroup(g) {
   return g.kinds.includes('video') && !g.kinds.some((k) => k === 'raw' || k === 'jpg' || k === 'heif');
 }
-function bigSrcFor(g) {
+function photoFormatsFor(g) {
+  if (!g || !Array.isArray(g.items) || isVideoGroup(g)) return [];
+  const order = ['jpg', 'heif', 'raw'];
+  const out = [];
+  for (const k of order) {
+    const it = g.items.find((x) => x.kind === k);
+    if (it) out.push(it);
+  }
+  return out;
+}
+function pickDefaultPhotoItem(g) {
+  if (!g) return null;
   const jpg = g.items.find((x) => x.kind === 'jpg');
-  if (jpg) return bigQuality === 'full' ? '/api/media?rel=' + enc(jpg.rel) : '/api/bigprev?rel=' + enc(jpg.rel);
+  if (jpg) return jpg;
   const heif = g.items.find((x) => x.kind === 'heif');
-  if (STATE.platform === 'darwin' && heif) return '/api/bigprev?rel=' + enc(heif.rel) + '&pv=2';
   const raw = g.items.find((x) => x.kind === 'raw');
-  if (raw) return '/api/bigprev?rel=' + enc(raw.rel) + '&pv=2';
-  if (heif) return '/api/bigprev?rel=' + enc(heif.rel) + '&pv=2';
-  const p = g.preview;
-  if (p.kind === 'raw' || p.kind === 'heif') return '/api/bigprev?rel=' + enc(p.rel) + '&pv=2';
-  return '/api/media?rel=' + enc(p.rel);
+  if (STATE.platform === 'darwin' && heif) return heif;
+  if (raw) return raw;
+  if (heif) return heif;
+  return g.preview || g.main || null;
+}
+function srcForPhotoItem(item) {
+  if (!item) return '';
+  if (item.kind === 'jpg') {
+    return bigQuality === 'full' ? '/api/media?rel=' + enc(item.rel) : '/api/bigprev?rel=' + enc(item.rel);
+  }
+  if (item.kind === 'raw' || item.kind === 'heif') {
+    return '/api/bigprev?rel=' + enc(item.rel) + '&pv=2';
+  }
+  return '/api/media?rel=' + enc(item.rel);
+}
+function resolveBigDisplay(g, { ignoreSavedEdit = false, forceKind = '' } = {}) {
+  const formats = photoFormatsFor(g);
+  const rawItem = formats.find((x) => x.kind === 'raw') || null;
+  const savedEdit = (!ignoreSavedEdit && rawItem && g && g.base && typeof getSavedRawEdit === 'function')
+    ? getSavedRawEdit(g.base) : null;
+  const pref = forceKind || (typeof bigFormatPref === 'string' ? bigFormatPref : '');
+  let item = pref ? (formats.find((x) => x.kind === pref) || null) : null;
+  if (!item) {
+    if (savedEdit && rawItem) item = rawItem;
+    else item = pickDefaultPhotoItem(g);
+  }
+  const kind = (item && item.kind) || '';
+  const isRawEdit = !!(item && kind === 'raw' && savedEdit && typeof rawDevUrlFor === 'function');
+  const src = isRawEdit ? rawDevUrlFor(item.rel, savedEdit, 0) : srcForPhotoItem(item);
+  return { item, kind, isRawEdit, savedEdit, src, formats };
+}
+function syncFormatSegActive(activeKind) {
+  const seg = $('#formatSeg');
+  if (!seg) return;
+  [...seg.children].forEach((b) => b.classList.toggle('active', b.dataset.fmt === activeKind));
+}
+function bigSrcFor(g, opts = {}) {
+  return resolveBigDisplay(g, { ...opts, ignoreSavedEdit: true }).src;
 }
 function initialBigSrcFor(g) {
-  const raw = g && !isVideoGroup(g) && g.items.find((x) => x.kind === 'raw');
-  const edit = (raw && g.base) ? getSavedRawEdit(g.base) : null;
-  if (raw && edit && typeof rawDevUrlFor === 'function') {
-    return rawDevUrlFor(raw.rel, edit, 0);
-  }
-  return bigSrcFor(g);
+  return resolveBigDisplay(g).src;
 }
 function exifRelFor(g) {
   if (!g || isVideoGroup(g)) return null;
@@ -275,6 +313,7 @@ async function openLightbox(i, opts = {}) {
   const isVideo = isVideoGroup(g);
   const rawItemForEdit = !isVideo ? g.items.find((x) => x.kind === 'raw') : null;
   const savedEdit = (rawItemForEdit && g.base) ? getSavedRawEdit(g.base) : null;
+  const display = isVideo ? null : resolveBigDisplay(g);
   const p = g.preview;
   const stage = $('#lbStage');
   const canvasEl = $('#lbCanvas');
@@ -377,9 +416,8 @@ async function openLightbox(i, opts = {}) {
   } else {
     const img = document.createElement('img');
     img.dataset.pending = '1';
-    const jpg = g.items.find((x) => x.kind === 'jpg');
-    // 有已保存的 RAW 调整值时直出缓存显影图；否则有 JPG 用原图/2048预览，纯 RAW/HEIF 用服务端预览
-    const initialSrc = initialBigSrcFor(g);
+    // 按当前选择的格式（JPG / HEIF / RAW）或已保存的 RAW 显影参数加载
+    const initialSrc = display.src;
     let fellBackOrig = false;
     img.src = initialSrc;
     img.style.visibility = 'hidden';   // 等 lbReset 把尺寸/缩放摆好再显形
@@ -407,7 +445,7 @@ async function openLightbox(i, opts = {}) {
     };
     img.addEventListener('load', finish, { once: true });
     img.addEventListener('error', () => {
-      if (savedEdit && !fellBackOrig && canvasEl.contains(img)) {
+      if (display.isRawEdit && !fellBackOrig && canvasEl.contains(img)) {
         fellBackOrig = true;
         img.src = bigSrcFor(g);
         return;
@@ -416,45 +454,74 @@ async function openLightbox(i, opts = {}) {
       lbLoading = false;
     });
     if (img.complete && img.naturalWidth) finish();
-    // 加载完成后把真实像素尺寸显示出来，方便确认当前看的是原图还是预览
+    // 加载完成后把真实像素尺寸显示出来，方便确认当前看的是哪种格式和画质
     img.addEventListener('load', () => {
       const nt = $('#qualityNote');
       if (!nt) return;
-      if (savedEdit && !fellBackOrig) {
-        nt.textContent = `RAW ${formatRawEditSummary(savedEdit)} · ${img.naturalWidth}×${img.naturalHeight}`;
+      if (display.isRawEdit && !fellBackOrig) {
+        nt.textContent = `RAW ${formatRawEditSummary(display.savedEdit)} · ${img.naturalWidth}×${img.naturalHeight}`;
         return;
       }
-      const tag = !jpg
-        ? (p.kind === 'raw' ? 'RAW 内嵌预览' : 'HEIF 转码预览')
-        : (bigQuality === 'full' ? '原图' : '高清预览');
-      nt.textContent = `${tag} · ${img.naturalWidth}×${img.naturalHeight}`;
+      const tag = display.kind === 'jpg'
+        ? (bigQuality === 'full' ? 'JPG 原图' : 'JPG 高清预览')
+        : (display.kind === 'raw' ? 'RAW 内嵌预览' : (display.kind === 'heif' ? 'HEIF 转码预览' : '原图'));
+      const editHint = (savedEdit && !display.isRawEdit) ? ' · 另有已保存 RAW 调色' : '';
+      nt.textContent = `${tag} · ${img.naturalWidth}×${img.naturalHeight}${editHint}`;
     });
   }
 
-  // 画质开关：只有“有 JPG 同号”的组才有意义
-  const hasJpg = !!g.items.find((x) => x.kind === 'jpg');
+  // 画质与多格式切换框：同组有 JPG/已调色 RAW 时显示画质档位，同组有 >=2 种格式时显示 JPG/HEIF/RAW 切换
+  const hasJpg = !isVideo && !!g.items.find((x) => x.kind === 'jpg');
+  const qBox = $('#qualityBox');
   const qSeg = $('#qualitySeg');
+  const fSeg = $('#formatSeg');
   const forceBtn = $('#lbForceFull');
   if (forceBtn) {
-    const jpgItem = g.items.find((x) => x.kind === 'jpg');
+    const jpgItem = !isVideo ? g.items.find((x) => x.kind === 'jpg') : null;
     const bigEnough = !!jpgItem && jpgItem.size > 3 * 1024 * 1024;
-    forceBtn.style.display = (hasJpg && bigQuality === 'preview' && bigEnough) ? '' : 'none';
+    const showingJpg = !!(display && display.kind === 'jpg');
+    forceBtn.style.display = (showingJpg && bigQuality === 'preview' && bigEnough) ? '' : 'none';
+  }
+  const formats = display ? display.formats : [];
+  const showQualityRow = !isVideo && (hasJpg || (display && display.isRawEdit));
+  const showFormatRow = !isVideo && formats.length >= 2;
+  if (qBox) {
+    qBox.style.display = (showQualityRow || showFormatRow) ? '' : 'none';
+    qBox.classList.toggle('no-q', !showQualityRow);
   }
   if (qSeg) {
-    qSeg.style.display = hasJpg ? '' : 'none';
+    qSeg.style.display = showQualityRow ? '' : 'none';
     [...qSeg.children].forEach((b) => b.classList.toggle('active', b.dataset.q === bigQuality));
-    const note = $('#qualityNote');
-    if (note) {
-      if (savedEdit) {
-        note.textContent = `RAW ${formatRawEditSummary(savedEdit)} 加载中…`;
-      } else if (!hasJpg) {
-        note.textContent = p.kind === 'raw' ? '显示的是 RAW 内嵌预览（浏览器无法解码 RAW）'
-          : (p.kind === 'heif' ? 'HEIF 已转码为 JPEG 预览' : '');
-      } else if (bigQuality === 'full') {
-        note.textContent = '原图加载中…（文件可能很大）';
-      } else {
-        note.textContent = '生成 2048px 预览中…';
-      }
+  }
+  if (fSeg) {
+    fSeg.style.display = showFormatRow ? '' : 'none';
+    if (showFormatRow) {
+      fSeg.innerHTML = formats.map((x) => {
+        const label = x.kind === 'jpg'
+          ? (x.ext === '.JPG' || x.ext === '.JPEG' ? 'JPG' : x.ext.slice(1))
+          : (x.kind === 'heif' ? 'HEIF' : 'RAW');
+        const active = display && display.kind === x.kind ? ' class="active"' : '';
+        const tip = escHtml(`切换显示 ${x.name} (${fmtSize(x.size)})，切换后记住格式偏好`);
+        return `<button type="button" data-fmt="${x.kind}"${active} title="${tip}">${escHtml(label)}</button>`;
+      }).join('');
+    } else {
+      fSeg.innerHTML = '';
+    }
+  }
+  const note = $('#qualityNote');
+  if (note) {
+    if (isVideo) {
+      note.textContent = '';
+    } else if (display.isRawEdit) {
+      note.textContent = `RAW ${formatRawEditSummary(display.savedEdit)} 加载中…`;
+    } else if (display.kind === 'jpg') {
+      note.textContent = bigQuality === 'full' ? 'JPG 原图加载中…（文件可能很大）' : '生成 JPG 2048px 预览中…';
+    } else if (display.kind === 'raw') {
+      note.textContent = 'RAW 内嵌预览加载中…';
+    } else if (display.kind === 'heif') {
+      note.textContent = 'HEIF 转码预览加载中…';
+    } else {
+      note.textContent = '';
     }
   }
   // 视频静音播放开关：仅视频显示
@@ -1309,6 +1376,13 @@ $('#qualitySeg').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   setBigQuality(b.dataset.q);
 });
+const formatSegEl = $('#formatSeg');
+if (formatSegEl) {
+  formatSegEl.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b || !b.dataset.fmt) return;
+    setBigFormatPref(b.dataset.fmt);
+  });
+}
 
 
 // 单张临时看原图：只改当前这张，不改全局偏好，翻下一页自动回到预览
