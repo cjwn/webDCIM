@@ -5,6 +5,16 @@
 > **使用者请看 [`使用说明.md`](使用说明.md)**（完整的界面、快捷键、故障排查、性能数据）。
 > 本文件偏技术概览。
 
+## 界面预览
+
+| 人像眼部 1:1 清晰度与 AF 对焦校验 | 全图 1:1 边缘宽度网格诊断 |
+| :---: | :---: |
+| ![人像眼部 1:1 清晰度与 AF 校验](docs/screenshots/sharpness-portrait.jpg) | ![全图 1:1 边缘宽度网格诊断](docs/screenshots/sharpness-grid.jpg) |
+
+| 重复 / 连拍照片筛选（按清晰度自动排序） | 照片库总览卡片墙 |
+| :---: | :---: |
+| ![重复照片筛选](docs/screenshots/duplicate-filter.jpg) | ![照片库总览](docs/screenshots/overview.jpg) |
+
 ---
 
 ## 怎么用
